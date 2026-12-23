@@ -23,7 +23,6 @@ import urllib.parse
 JOIN_FAILED_BODY = b'{"error": "invalid_or_expired_invite"}\n'
 
 INVITE_TTL_SECONDS = 15 * 60.0  # 15 minutes
-SESSION_TTL_SECONDS = 8 * 3600.0  # 8 hours
 MAX_BODY_BYTES = 256 * 1024
 MAX_SEALED_Q_BYTES = 8192  # clients seal (encrypt) questions; 4096-byte plaintext limit is enforced client-side
 PURGE_INTERVAL_SECONDS = 60.0
@@ -139,6 +138,10 @@ class RelayServer(ThreadingHTTPServer):
         self.join_fails_per_ip_hour = _env_int("RELAY_JOIN_FAILS_PER_IP_HOUR", 30)
         self.max_pending_invites = _env_int("RELAY_MAX_PENDING_INVITES", 1000)
         self.max_sessions = _env_int("RELAY_MAX_SESSIONS", 500)
+        ttl_hours = _env_int("RELAY_SESSION_TTL_HOURS", 8)
+        if ttl_hours < 1:
+            ttl_hours = 8
+        self.session_ttl = ttl_hours * 3600
         self._hits: dict[tuple[str, str], list[float]] = {}
         self._hits_lock = threading.Lock()
         self._last_purge = 0.0
@@ -753,7 +756,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             session_b = secrets.token_urlsafe(32)
             session_a_hash = hash_secret(session_a)
             session_b_hash = hash_secret(session_b)
-            session_expires_at = now + SESSION_TTL_SECONDS
+            session_expires_at = now + self.server.session_ttl
 
             # Atomically mark invite as used
             cursor = conn.execute(
