@@ -2,10 +2,12 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from relay.relay import make_server
 
@@ -299,6 +301,67 @@ class TestRelayPairing(unittest.TestCase):
             "POST", "/revoke", headers={"Authorization": f"Bearer {session_a}"}
         )
         self.assertEqual(status, 401)
+
+    def test_session_ttl_env(self):
+        db_path = str(Path(self.temp_dir.name) / "ttl_relay.db")
+        with patch.dict(os.environ, {"RELAY_SESSION_TTL_HOURS": "168"}):
+            srv = make_server(db_path, "127.0.0.1", 0, clock=self.clock)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        t = threading.Thread(target=lambda: srv.serve_forever(poll_interval=0.05), daemon=True)
+        t.start()
+        port = srv.server_address[1]
+
+        def req(method: str, path: str, body: bytes | None = None, headers: dict | None = None):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            req_headers = headers.copy() if headers else {}
+            if body is not None and "Content-Length" not in req_headers:
+                req_headers["Content-Length"] = str(len(body))
+            conn.request(method, path, body=body, headers=req_headers)
+            resp = conn.getresponse()
+            resp_body = resp.read()
+            conn.close()
+            return resp.status, resp.headers, resp_body
+
+        status, _, body = req("POST", "/invite", body=b"{}")
+        self.assertEqual(status, 200)
+        invite = json.loads(body.decode("utf-8"))
+        join_payload = json.dumps({"invite_id": invite["invite_id"], "join_secret": invite["join_secret"]}).encode("utf-8")
+        status, _, _ = req("POST", "/join", body=join_payload, headers={"Content-Type": "application/json"})
+        self.assertEqual(status, 200)
+
+        # Accepted at +167 h
+        self.current_time += 167 * 3600.0
+        status, _, body = req(
+            "GET", f"/session?invite_id={invite['invite_id']}", headers={"X-Poll-Secret": invite["poll_secret"]}
+        )
+        self.assertEqual(status, 200)
+        session_a = json.loads(body.decode("utf-8"))["session_a"]
+
+        # Rejected with 401 at +169 h
+        self.current_time += 2 * 3600.0
+        status, _, _ = req(
+            "GET", f"/session?invite_id={invite['invite_id']}", headers={"X-Poll-Secret": invite["poll_secret"]}
+        )
+        self.assertEqual(status, 401)
+        status, _, _ = req(
+            "POST", "/revoke", headers={"Authorization": f"Bearer {session_a}"}
+        )
+        self.assertEqual(status, 401)
+
+    def test_session_ttl_defaults_to_8h(self):
+        db_path = str(Path(self.temp_dir.name) / "ttl_default.db")
+        for val in (None, "0", "abc"):
+            with patch.dict(os.environ, {}, clear=False):
+                if val is None:
+                    os.environ.pop("RELAY_SESSION_TTL_HOURS", None)
+                else:
+                    os.environ["RELAY_SESSION_TTL_HOURS"] = val
+                srv = make_server(db_path, "127.0.0.1", 0, clock=self.clock)
+                try:
+                    self.assertEqual(srv.session_ttl, 8 * 3600)
+                finally:
+                    srv.server_close()
 
 
 if __name__ == "__main__":
