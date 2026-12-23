@@ -65,6 +65,10 @@ class TestGuard(unittest.TestCase):
         self.assertIn("--guard", hook["hooks"][0]["command"])
         self.assertNotIn("~/**", cmd[cmd.index("--disallowedTools") + 1])
 
+    def test_blocks_paths_formerly_filtered_from_questions(self):
+        for p in (".env", "~/.ssh/id_rsa", "../x", "/etc/passwd", ".git/config", ".gitconfig", "config.ini"):
+            self.assertEqual(guard(self.repo, "Read", file_path=p), 2, p)
+
 
 if __name__ == "__main__":
     unittest.main()

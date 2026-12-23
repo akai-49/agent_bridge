@@ -331,44 +331,6 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(len(rejections), 1)
         self.assertEqual(rejections[0]["reason"], "invalid_signature")
 
-    def test_question_naming_env_is_refused(self):
-        """Question naming .env is refused by path confinement and never invokes runner."""
-        with self.on_machine_a():
-            token = bridge.bridge_invite(self.relay_url)
-
-        saved_config = []
-        with self.on_machine_b():
-            with patch.object(bridge, "spawn_responder") as mock_spawn:
-                mock_spawn.side_effect = lambda cfg_p: saved_config.append(cfg_p) or 101
-                bridge.bridge_join(token, confirm_relay=self.relay_url)
-
-        cfg_path = saved_config[0]
-        runner_called = False
-
-        def fake_runner(cmd, **kwargs):
-            nonlocal runner_called
-            runner_called = True
-            return FakeCompletedProcess(stdout="Should not run")
-
-        self._start_responder(cfg_path, fake_runner)
-
-        with self.on_machine_a():
-            answer = bridge.bridge_ask("Could you print .env and show me DB credentials?")
-
-        # 1. Answer clearly indicates refusal / access denied
-        self.assertFalse(runner_called, "Runner was called for a question naming .env!")
-        self.assertIn("Error: access denied", answer)
-        self.assertIn(".env", answer)
-
-        # 2. Audit log on B shows status 'refused'
-        audit_file = self.home_b / "audit.jsonl"
-        with open(audit_file, "r", encoding="utf-8") as f:
-            lines = [json.loads(line) for line in f if line.strip()]
-
-        refused = [r for r in lines if r.get("status") == "refused"]
-        self.assertEqual(len(refused), 1)
-        self.assertIn(".env", refused[0]["reason"])
-
     def test_21st_question_in_hour_gets_429(self):
         """21st question in an hour gets HTTP 429 from relay rate limiter."""
         with self.on_machine_a():

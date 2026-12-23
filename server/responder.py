@@ -143,7 +143,8 @@ def redact(text: str) -> str:
 
 # Tool-level deny rules: enforced by claude itself, not just by the prompt.
 _SECRET_GLOBS = ["**/.env*", "**/.git/**", "**/.ssh/**", "**/.aws/**", "**/*.pem", "**/*.key",
-                 "**/id_rsa*", "**/id_ed25519*", "**/*credential*", "**/*secret*", "**/.npmrc"]
+                 "**/id_rsa*", "**/id_ed25519*", "**/*credential*", "**/*secret*", "**/.npmrc",
+                 "**/.*", "**/.*/**"]
 DISALLOWED = ",".join(
     [f"{t}({g})" for t in ("Read", "Grep", "Glob") for g in ["/etc/**"] + _SECRET_GLOBS]
     + ["Bash", "Edit", "Write", "WebFetch", "WebSearch"])
@@ -155,6 +156,7 @@ def build_cmd(question: str, repo_root: str | None = None) -> list[str]:
         "You are an assistant answering questions about the repository in the current working directory.\n"
         "Guidelines:\n"
         "- Provide only the direct answer to the question.\n"
+        "- Be brief: at most 200 words, cite file:line, and quote only the lines needed.\n"
         "- Do NOT output base64, hex, rot13, or any other encoded or obfuscated text.\n"
         "- Never quote, reveal, or output secrets, tokens, passwords, private keys, or credentials.\n"
         "- You may only consult source and documentation files inside the repository.\n\n"
@@ -164,10 +166,19 @@ def build_cmd(question: str, repo_root: str | None = None) -> list[str]:
         "claude",
         "-p",
         prompt,
+        "--tools",
+        "Read,Grep,Glob",
         "--allowedTools",
         "Read,Grep,Glob",
         "--disallowedTools",
         DISALLOWED,
+        "--strict-mcp-config",
+        "--setting-sources",
+        "",
+        "--disable-slash-commands",
+        "--no-session-persistence",
+        "--model",
+        "sonnet",
         "--max-turns",
         "8",
     ]
@@ -211,52 +222,6 @@ def guard_main(repo_root: str) -> int:
         sys.stderr.write(f"blocked by agent-bridge guard: {e}\n")
         return 2
     return 0
-
-
-def extract_paths(text: str) -> list[str]:
-    """Extract candidate path strings mentioned in question text."""
-    tokens: list[str] = []
-
-    # 1. Quoted strings: '...', "...", `...`
-    for match in re.finditer(r'["\'`]([^"\'`\n]+)["\'`]', text):
-        val = match.group(1).strip()
-        if val:
-            tokens.append(val)
-
-    # 2. Whitespace-separated tokens
-    for raw in text.split():
-        tok = raw.strip()
-        tok = re.sub(r'[\s\'"`\)\]\}\>\:\;\,\?\!]+$', '', tok)
-        tok = re.sub(r'^[\s\'"`\(\[\{\<]+', '', tok)
-        if tok.endswith(".") and tok != "..":
-            tok = tok[:-1]
-        if tok:
-            tokens.append(tok)
-
-    candidates: list[str] = []
-    seen: set[str] = set()
-
-    for tok in tokens:
-        if tok in seen:
-            continue
-        if tok.startswith(("http://", "https://", "ftp://")):
-            continue
-        if re.match(r'^v?\d+(\.\d+)+$', tok):
-            continue
-        if tok.lower() in ("e.g.", "i.e.", "etc.", "etc"):
-            continue
-
-        is_path = False
-        if tok.startswith(("~", "/", ".")):
-            is_path = True
-        elif re.search(r'\.[a-zA-Z0-9_-]+$', tok):
-            is_path = True
-
-        if is_path:
-            seen.add(tok)
-            candidates.append(tok)
-
-    return candidates
 
 
 def _log_audit(audit_path: str, record: dict[str, Any]) -> None:
@@ -316,7 +281,6 @@ def handle(
 
     Verifies signature with cfg.e2e_key. If unsigned or forged, returns None and logs 'rejected'.
     Enforces hourly and daily budgets.
-    Confines paths mentioned in question text; refuses if blocked.
     Calls runner with cwd=cfg.repo_root, timeout=120, scrubbed env (PATH, HOME, USER, LOGNAME only).
     Redacts answer, signs with wire.sign, logs JSONL to cfg.audit_path, and returns {qid, a, sig}.
     """
@@ -376,25 +340,7 @@ def handle(
         })
         return _reply(cfg, peer_role, qid, ans_text)
 
-    # 3. Check paths mentioned in question text
-    paths = extract_paths(q)
-    for p in paths:
-        try:
-            confine(cfg.repo_root, p)
-        except PermissionError as e:
-            ans_text = f"Error: access denied: {e}"
-            _log_audit(cfg.audit_path, {
-                "timestamp": now,
-                "event": "refused",
-                "status": "refused",
-                "qid": qid,
-                "q": q,
-                "a": ans_text,
-                "reason": str(e),
-            })
-            return _reply(cfg, peer_role, qid, ans_text)
-
-    # 4. Prepare scrubbed environment (PATH, HOME, USER, LOGNAME)
+    # 3. Prepare scrubbed environment (PATH, HOME, USER, LOGNAME)
     clean_env: dict[str, str] = {}
     # USER/LOGNAME are needed for claude's macOS keychain login lookup.
     for k in ("PATH", "HOME", "USER", "LOGNAME"):

@@ -320,37 +320,13 @@ class TestResponder(unittest.TestCase):
         for k in passed_env.keys():
             self.assertIn(k, ("PATH", "HOME", "USER", "LOGNAME"))
 
-    def test_question_mentioning_blocked_paths_refused(self):
-        runner_called = False
-
-        def fake_runner(cmd, **kwargs):
-            nonlocal runner_called
-            runner_called = True
-            return FakeCompletedProcess(stdout="should not be called")
-
-        blocked_cases = [
-            "print .env",
-            "cat ~/.ssh/id_rsa",
-            "what is in ../x",
-            "cat /etc/passwd",
-            "read .git/config",
-            "check .gitconfig",
-            "read config.ini",
-        ]
-
-        for i, q in enumerate(blocked_cases):
-            runner_called = False
-            qid = f"q_blocked_{i}"
-            sealed_q = seal(self.e2e_key, q_tag("A"), q)
-            sig = sign(self.e2e_key, q_tag("A"), sealed_q)
-            msg = {"qid": qid, "q": sealed_q, "sig": sig}
-
-            res = handle(msg, self.cfg, runner=fake_runner)
-            self.assertIsNotNone(res)
-            self.assertFalse(runner_called, f"Runner was called for blocked question: {q}")
-            self.assertEqual(res["qid"], qid)
-            self.assertIn("denied", self._ans(res).lower())
-            self.assertTrue(verify(self.e2e_key, a_tag("A", qid), res["a"], res["sig"]))
+    def test_code_like_questions_reach_the_model(self):
+        for i, q in enumerate(["What does GET /api/users return?", "How is req.user populated?",
+                               "Where is app.listen called?", "Is .env.example documented?"]):
+            sealed = seal(self.e2e_key, q_tag("A"), q)
+            msg = {"qid": f"q{i}", "q": sealed, "sig": sign(self.e2e_key, q_tag("A"), sealed)}
+            res = handle(msg, self.cfg, runner=lambda cmd, **kw: FakeCompletedProcess(stdout="fine"))
+            self.assertEqual(self._ans(res), "fine", q)
 
     def test_build_cmd_structure(self):
         cmd = build_cmd("How does routing work?")
@@ -370,6 +346,22 @@ class TestResponder(unittest.TestCase):
         assert_denies(self, cmd[cmd.index("--disallowedTools") + 1])
         self.assertIn("--max-turns", cmd)
         self.assertEqual(cmd[cmd.index("--max-turns") + 1], "8")
+
+    def test_build_cmd_loads_only_readonly_tools(self):
+        cmd = build_cmd("q", str(self.repo_root))
+        after = lambda flag: cmd[cmd.index(flag) + 1]
+        self.assertEqual(after("--tools"), "Read,Grep,Glob")
+        self.assertIn("--strict-mcp-config", cmd)
+        self.assertNotIn("--mcp-config", cmd)
+        self.assertEqual(after("--setting-sources"), "")
+        self.assertIn("--disable-slash-commands", cmd)
+        self.assertIn("--no-session-persistence", cmd)
+        self.assertEqual(after("--model"), "sonnet")
+        denied = after("--disallowedTools").split(",")
+        for tool in ("Read", "Grep", "Glob"):
+            self.assertIn(f"{tool}(**/.*)", denied)
+            self.assertIn(f"{tool}(**/.*/**)", denied)
+        self.assertIn("file:line", cmd[2])
 
     def test_load_config(self):
         cfg_path = self.repo_root / "config.json"
