@@ -38,7 +38,7 @@ MAX_READ = 512 * 1024
 MAX_WRITE = 1024 * 1024
 DENY = [".env*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", ".git", ".ssh", ".aws",
         "*credential*", "*secret*", "node_modules", "__pycache__", ".venv",
-        ".npmrc", ".netrc", ".pypirc", "*.env", "*.env.*", "*.tfvars", "*.tfstate*",
+        ".npmrc", ".netrc", ".pypirc", "*.env", "*.env.*", "*.tfvars*", "*.tfstate*",
         "*.p12", "*.pfx", "*.jks", ".claude-bridge"]
 MODES = {"read": 1, "write": 2}
 

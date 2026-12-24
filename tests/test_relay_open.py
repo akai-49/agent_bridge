@@ -1,6 +1,7 @@
 from __future__ import annotations
 import http.client
 import json
+import os
 import socket
 import sqlite3
 import tempfile
@@ -133,6 +134,36 @@ class TestOpenMode(OpenRelayBase):
                 sock.settimeout(5.0)
                 sock.sendall(b"POST /invite HTTP/1.1\r\nHost: localhost\r\nContent-Length: 50\r\n\r\n")
                 self.assertEqual(sock.recv(1024), b"")
+
+    def test_repeated_forwarded_headers_cannot_escape_limit(self):
+        self.server.trust_proxy = 2
+        self.server.invites_per_ip_hour = 1
+
+        def send_with(fake):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            try:
+                c.putrequest("POST", "/invite")
+                c.putheader("Content-Length", str(len(b"{}")))
+                c.putheader("X-Forwarded-For", fake)
+                c.putheader("X-Forwarded-For", "1.1.1.1, 104.22.0.1")
+                c.endheaders(b"{}")
+                r = c.getresponse()
+                r.read()
+                return r.status
+            finally:
+                c.close()
+
+        self.assertEqual(send_with("9.9.9.9"), 200)
+        self.assertEqual(send_with("8.8.8.8"), 429)
+
+    def test_trust_proxy_env(self):
+        for v, expected in [("2", 2), ("1", 1), ("yes", 0), ("-1", 0)]:
+            with self.subTest(v=v), patch.dict(os.environ, {"RELAY_TRUST_PROXY": v}):
+                srv = make_server(str(Path(self.tmp.name) / "tp.db"), "127.0.0.1", 0)
+                try:
+                    self.assertEqual(srv.trust_proxy, expected)
+                finally:
+                    srv.server_close()
 
 
 class TestKeyStillEnforced(OpenRelayBase):

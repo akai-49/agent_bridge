@@ -161,6 +161,13 @@ class TestResponder(unittest.TestCase):
             ("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc", "eyJzdWIi"),
             ("github_pat_" + "11ABCDEFG0123456789_abcdefghijklmnop", "11ABCDEFG"),
             ("AIza" + "SyA1234567890abcdefghijklmnopqrstuv", "SyA123"),
+            ('password: "", KEY="secret123"', "secret123"),
+            ('{"password": "", token: "hunter2"}', "hunter2"),
+            ("password: $ecret123", "ecret123"),
+            ("password: true-secret-123", "secret-123"),
+            ("secret_key_base: abcdef123456", "abcdef"),
+            ("passphrase: correct-horse-1", "horse"),
+            ('signing_key: "supersecret123"', "supersecret"),
         ]
         for text, secret in cases:
             with self.subTest(text=text):
@@ -176,13 +183,27 @@ class TestResponder(unittest.TestCase):
             "uses Bearer authentication for the API",
             "see http://localhost:8080/a and https://x.com:443/b",
             "git@github.com:a/b.git", "server/auth.py:42",
+            'password: ""', "primary_key: customer_id", "password: Optional[str]",
         ]:
             with self.subTest(text=text):
                 self.assertEqual(redact(text), text)
 
+    def test_redact_masks_every_private_key_format(self):
+        for kind in ("", "RSA ", "OPENSSH ", "ENCRYPTED "):
+            block = f"-----BEGIN {kind}PRIVATE KEY-----\nMIIEfake\n-----END {kind}PRIVATE KEY-----"
+            with self.subTest(kind=kind):
+                self.assertEqual(redact(f"before {block} after"), "before [REDACTED] after")
+
     def test_redact_is_fast_on_long_lines(self):
         start = time.monotonic()
-        for text in ("token-" * 16000, "a.b-" * 25000, "password:" * 11000):
+        for text in (
+            "token-" * 16000,
+            "a.b-" * 25000,
+            "password:" * 11000,
+            "pwd" * 30000,
+            "key_" * 16000 + "=",
+            "-----BEGIN PRIVATE KEY-----" * 2000,
+        ):
             redact(text)
         self.assertLess(time.monotonic() - start, 5)
 
@@ -410,7 +431,7 @@ class TestResponder(unittest.TestCase):
             self.assertIn(f"{tool}(**/.*)", denied)
             self.assertIn(f"{tool}(**/.*/**)", denied)
         self.assertIn("Grep(**/*.ini)", denied)
-        self.assertIn("Grep(**/*.tfvars)", denied)
+        self.assertIn("Grep(**/*.tfvars*)", denied)
         self.assertIn("file:line", cmd[2])
 
     def test_load_config(self):

@@ -107,8 +107,8 @@ def confine(repo_root: str, rel: str) -> str:
     return str(resolved)
 
 
-_NAME = (r"(?<![\w-])[\w-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key"
-         r"|private[_-]?key|secret[_-]?key)")
+_NAME = (r"(?<![\w-])[\w-]*(?:password|passwd|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key"
+         r"|private[_-]?key|signing[_-]?key|encryption[_-]?key|secret[_-]?key(?:[_-]?base)?)")
 _TYPES = (r"str|string|bytes|int|bool|boolean|number|any|none|null|undefined|true|false"
           r"|optional|secretstr|required")
 _CONFIG_RULES = [
@@ -116,9 +116,9 @@ _CONFIG_RULES = [
     (re.compile(r"\bAIza[0-9A-Za-z_\-]{35}"), "[REDACTED]"),
     (re.compile(r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*://[^\s:/@]*:)[^\s/@]+@"), r"\1[REDACTED]@"),
     (re.compile(r"(?i)\b(bearer\s+)(?=[\w.~+/=-]*\d)[\w.~+/=-]{16,}"), r"\1[REDACTED]"),
-    (re.compile(r"""(?i)(["']?""" + _NAME + r"""["']?\s*:\s*)(["'])(?!\$\{)(.+?)\2"""), r"\1\2[REDACTED]\2"),
+    (re.compile(r"""(?i)(["']?""" + _NAME + r"""["']?\s*:\s*)(["'])(?!\$\{|\2)(.+?)\2"""), r"\1\2[REDACTED]\2"),
     (re.compile(r"""(?i)(["']?""" + _NAME + r"""["']?\s*:[ \t]+)(?!(?:""" + _TYPES
-                + r""")\b)(?![\[<({$"'])([^\s,;`"')}\]]{6,})"""), r"\1[REDACTED]"),
+                + r""")(?![\w./:-]))(?!\$\{)(?![\[<({"'])([^\s,;`"')}\]]{6,})"""), r"\1[REDACTED]"),
 ]
 
 
@@ -129,7 +129,7 @@ def redact(text: str) -> str:
 
     # 1. Private key blocks (PEM / OpenSSH / RSA / etc.)
     text = re.sub(
-        r"-----BEGIN [A-Z0-9_\s-]+PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9_\s-]+PRIVATE KEY-----",
+        r"-----BEGIN [A-Z0-9_ -]{0,40}PRIVATE KEY-----(?:(?!-----BEGIN )[\s\S])*?-----END [A-Z0-9_ -]{0,40}PRIVATE KEY-----",
         "[REDACTED]",
         text,
     )
@@ -152,7 +152,7 @@ def redact(text: str) -> str:
 
     # 6. KEY=... style assignments (quoted or unquoted values)
     text = re.sub(
-        r'(?i)\b([a-z0-9_]*(?:key|secret|password|token|auth|passwd|pwd)[a-z0-9_]*\s*=\s*)(?:(["\'])(.*?)\2|(\S+))',
+        r'(?i)\b(?=[a-z0-9_]*(?:key|secret|password|token|auth|passwd|pwd))([a-z0-9_]+\s*=\s*)(?:(["\'])(.*?)\2|(\S+))',
         lambda m: f"{m.group(1)}{m.group(2) or ''}[REDACTED]{m.group(2) or ''}",
         text,
     )
@@ -164,7 +164,7 @@ def redact(text: str) -> str:
 _SECRET_GLOBS = ["**/.env*", "**/.git/**", "**/.ssh/**", "**/.aws/**", "**/*.pem", "**/*.key",
                  "**/id_rsa*", "**/id_ed25519*", "**/*credential*", "**/*secret*", "**/.npmrc",
                  "**/.*", "**/.*/**", "**/*.env", "**/*.env.*", "**/*.ini", "**/*.cfg", "**/*.conf",
-                 "**/*.properties", "**/*.tfvars", "**/*.tfstate*", "**/*.p12", "**/*.pfx", "**/*.jks"]
+                 "**/*.properties", "**/*.tfvars*", "**/*.tfstate*", "**/*.p12", "**/*.pfx", "**/*.jks"]
 DISALLOWED = ",".join(
     [f"{t}({g})" for t in ("Read", "Grep", "Glob") for g in ["/etc/**"] + _SECRET_GLOBS]
     + ["Bash", "Edit", "Write", "WebFetch", "WebSearch"])

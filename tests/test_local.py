@@ -114,6 +114,7 @@ class TestLocalTools(unittest.TestCase):
             "prod.env",
             "prod.env.local",
             "prod.tfvars",
+            "prod.tfvars.json",
             "terraform.tfstate",
             "terraform.tfstate.backup",
             "cert.p12",

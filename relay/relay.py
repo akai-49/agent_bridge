@@ -268,7 +268,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             self.send_json_response(413, {"error": "payload_too_large"})
 
     def client_ip(self) -> str:
-        xff = self.headers.get("X-Forwarded-For") or ""
+        xff = ",".join(self.headers.get_all("X-Forwarded-For") or [])
         parts = [p.strip() for p in xff.split(",") if p.strip()]
         if not self.server._client_ip_logged:
             with self.server._hits_lock:
