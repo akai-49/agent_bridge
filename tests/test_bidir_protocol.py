@@ -12,6 +12,7 @@ import unittest
 from relay.relay import make_server
 from server.responder import Cfg, handle
 from server.wire import a_tag, other, q_tag, sign, verify
+from tests.helpers import allow_serving
 
 
 class FakeCompletedProcess:
@@ -23,6 +24,7 @@ class FakeCompletedProcess:
 
 class TestBidirProtocol(unittest.TestCase):
     def setUp(self):
+        allow_serving(self)
         self.temp_dir = tempfile.TemporaryDirectory()
         self.db_path = str(Path(self.temp_dir.name) / "test_relay.db")
         self.current_time = 1_700_000_000.0

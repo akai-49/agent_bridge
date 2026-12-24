@@ -27,7 +27,10 @@ class TestLocalTools(unittest.TestCase):
         (self.peer / "min.js").write_text("a" * 100_000)
         (self.peer / ".env").write_text("needle\n")
         (self.peer / "src" / "a.py").write_text("x = 1\nneedle = 2\n")
-        os.symlink(outside, self.peer / "link.txt")
+        try:
+            os.symlink(outside, self.peer / "link.txt")
+        except OSError:
+            pass
 
         self.env_patch = patch.dict(
             os.environ,
@@ -85,6 +88,7 @@ class TestLocalTools(unittest.TestCase):
     def test_grep_skips_denied_and_symlinks(self):
         self.assertEqual(bridge.t_grep("peer", "needle"), "src/a.py:2: needle = 2")
 
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "no named pipes")
     def test_grep_skips_named_pipe(self):
         os.mkfifo(self.peer / "pipe.txt")
         self.assertEqual(bridge.t_grep("peer", "needle"), "src/a.py:2: needle = 2")

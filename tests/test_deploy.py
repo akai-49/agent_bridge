@@ -19,10 +19,12 @@ from server.http_client import relay_urlopen
 from server import responder
 from server.responder import Cfg
 from server.wire import q_tag, sign
+from tests.helpers import allow_serving
 
 
 class TestDeploy(unittest.TestCase):
     def setUp(self):
+        allow_serving(self)
         self.temp_dir = tempfile.TemporaryDirectory()
         self.temp_path = Path(self.temp_dir.name)
         self.db_path = str(self.temp_path / "test_deploy.db")

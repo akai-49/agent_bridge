@@ -27,6 +27,7 @@ from relay.relay import make_server
 import server.bridge as bridge
 from server.responder import Cfg, main as responder_main
 import server.wire as wire
+from tests.helpers import allow_serving
 
 
 class FakeCompletedProcess:
@@ -38,6 +39,7 @@ class FakeCompletedProcess:
 
 class TestBidirEndToEnd(unittest.TestCase):
     def setUp(self):
+        allow_serving(self)
         self.temp_dir = tempfile.TemporaryDirectory()
         self.base_dir = Path(self.temp_dir.name).resolve()
 
@@ -80,8 +82,13 @@ class TestBidirEndToEnd(unittest.TestCase):
 
         for proc in self.subprocesses:
             try:
-                proc.terminate()
-                proc.wait(timeout=1.0)
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=2.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=2.0)
             except Exception:
                 pass
 
@@ -297,7 +304,8 @@ class TestBidirEndToEnd(unittest.TestCase):
         blob = b""
         for suffix in ("", "-wal"):
             try:
-                blob += open(self.relay_db + suffix, "rb").read()
+                with open(self.relay_db + suffix, "rb") as f:
+                    blob += f.read()
             except FileNotFoundError:
                 pass
         self.assertGreater(len(blob), 0)

@@ -1,7 +1,7 @@
 """End-to-end and adversarial tests for claude-bridge cross-machine mode (Task 6)."""
 from contextlib import contextmanager
 import json
-from tests.helpers import assert_denies
+from tests.helpers import allow_serving, assert_denies
 import os
 from pathlib import Path
 import tempfile
@@ -27,6 +27,7 @@ class FakeCompletedProcess:
 
 class TestEndToEnd(unittest.TestCase):
     def setUp(self):
+        allow_serving(self)
         self.temp_dir = tempfile.TemporaryDirectory()
         self.base_dir = Path(self.temp_dir.name).resolve()
 

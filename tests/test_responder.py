@@ -1,7 +1,7 @@
 """Tests for server/responder.py (Task 4: responder)."""
 import json
 import stat
-from tests.helpers import assert_denies
+from tests.helpers import allow_serving, assert_denies
 import os
 from pathlib import Path
 import subprocess
@@ -31,6 +31,7 @@ class TestResponder(unittest.TestCase):
         return open_sealed(self.e2e_key, a_tag("A", res["qid"]), res["a"])
 
     def setUp(self):
+        allow_serving(self)
         self.temp_dir = tempfile.TemporaryDirectory()
         self.repo_root = Path(self.temp_dir.name).resolve()
         self.audit_path = str(self.repo_root / "audit.jsonl")
@@ -68,9 +69,13 @@ class TestResponder(unittest.TestCase):
         outside_target.write_text("print('outside')")
         try:
             symlink_path = self.repo_root / "symlink_escape.py"
-            symlink_path.symlink_to(outside_target)
-            with self.assertRaises(PermissionError):
-                confine(str(self.repo_root), "symlink_escape.py")
+            try:
+                symlink_path.symlink_to(outside_target)
+            except OSError:
+                pass
+            else:
+                with self.assertRaises(PermissionError):
+                    confine(str(self.repo_root), "symlink_escape.py")
         finally:
             if outside_target.exists():
                 outside_target.unlink()
@@ -358,6 +363,7 @@ class TestResponder(unittest.TestCase):
         self.assertIn("multi\nline", record["q"])
         self.assertIn("multi\nline", record["a"])
 
+    @unittest.skipIf(os.name == "nt", "file modes are Unix only")
     def test_audit_log_created_with_0600(self):
         from server.responder import _log_audit
         _log_audit(self.audit_path, {"event": "test"})
@@ -389,9 +395,14 @@ class TestResponder(unittest.TestCase):
 
         self.assertNotIn("ANTHROPIC_API_KEY", passed_env)
         self.assertNotIn("CUSTOM_SECRET_ENV", passed_env)
-        # Only PATH, HOME, USER, LOGNAME allowed
+        allowed = ("PATH", "HOME", "USER", "LOGNAME")
+        if responder.WINDOWS:
+            allowed += (
+                "SYSTEMROOT", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+                "APPDATA", "LOCALAPPDATA", "PATHEXT", "TEMP", "TMP", "COMSPEC",
+            )
         for k in passed_env.keys():
-            self.assertIn(k, ("PATH", "HOME", "USER", "LOGNAME"))
+            self.assertIn(k, allowed)
 
     def test_code_like_questions_reach_the_model(self):
         for i, q in enumerate(["What does GET /api/users return?", "How is req.user populated?",
@@ -569,6 +580,24 @@ class TestResponder(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+
+class TestResponderWindowsChecks(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.repo_root = Path(self.temp_dir.name).resolve()
+        self.audit_path = str(self.repo_root / "audit.jsonl")
+        self.e2e_key = "test_e2e_key_1234567890abcdef"
+        self.cfg = Cfg(
+            repo_root=str(self.repo_root),
+            relay_url="http://127.0.0.1:8080",
+            session_b="test_session_b_token",
+            e2e_key=self.e2e_key,
+            audit_path=self.audit_path,
+        )
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
     def test_windows_needs_claude_exe(self):
         with patch.object(responder, "WINDOWS", True), patch("shutil.which", return_value=None):
             with self.assertRaisesRegex(BridgeError, "claude.exe"):
@@ -624,6 +653,21 @@ class TestResponder(unittest.TestCase):
         self.assertEqual(passed_env.get("SYSTEMROOT"), "C:\\Windows")
         self.assertEqual(passed_env.get("USERPROFILE"), "C:\\Users\\alice")
         self.assertNotIn("BRIDGE_RELAY_KEY", passed_env)
+
+    def test_handle_returns_error_when_claude_exe_missing(self):
+        sealed_q = seal(self.e2e_key, q_tag("A"), "How does this work?")
+        sig = sign(self.e2e_key, q_tag("A"), sealed_q)
+        msg = {"qid": "q_missing_claude", "q": sealed_q, "sig": sig}
+
+        with patch.object(responder, "WINDOWS", True), patch("shutil.which", return_value=None):
+            res = handle(msg, self.cfg, runner=lambda *a, **kw: FakeCompletedProcess(stdout="ok"))
+
+        self.assertIsNotNone(res)
+        self.assertEqual(res["qid"], "q_missing_claude")
+        ans = open_sealed(self.e2e_key, a_tag("A", res["qid"]), res["a"])
+        self.assertIn("claude.exe", ans)
+        self.assertTrue(ans.startswith("Error: "))
+        self.assertTrue(verify(self.e2e_key, a_tag("A", res["qid"]), res["a"], res["sig"]))
 
 
 if __name__ == "__main__":

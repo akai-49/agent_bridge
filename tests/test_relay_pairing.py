@@ -350,6 +350,7 @@ class TestRelayPairing(unittest.TestCase):
         )
         self.assertEqual(status, 401)
 
+    @unittest.skipIf(os.name == "nt", "file modes are Unix only")
     def test_db_created_with_0600(self):
         from relay.relay import init_db
         fresh_db = Path(self.temp_dir.name) / "fresh_relay.db"

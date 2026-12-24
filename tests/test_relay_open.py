@@ -115,8 +115,16 @@ class TestOpenMode(OpenRelayBase):
         self.assertEqual(sessions, 0)
 
     def test_oversize_body_413(self):
-        st, _ = self.req("POST", "/invite", b"x" * (300 * 1024))
-        self.assertEqual(st, 413)
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            c.putrequest("POST", "/invite")
+            c.putheader("Content-Length", "307200")
+            c.endheaders()
+            r = c.getresponse()
+            r.read()
+            self.assertEqual(r.status, 413)
+        finally:
+            c.close()
 
     def test_proxy_hops_pick_client(self):
         self.server.trust_proxy = 2

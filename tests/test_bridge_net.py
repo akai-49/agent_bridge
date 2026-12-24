@@ -18,6 +18,7 @@ from relay.relay import make_server
 import server.bridge as bridge
 from server.responder import Cfg, handle as responder_handle, main as responder_main
 from server.wire import make_token, parse_token, sign, verify
+from tests.helpers import allow_serving
 
 
 class FakeCompletedProcess:
@@ -29,7 +30,9 @@ class FakeCompletedProcess:
 
 class TestBridgeNet(unittest.TestCase):
     def setUp(self):
+        allow_serving(self)
         self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
         self.base_dir = Path(self.temp_dir.name).resolve()
 
         # Set up BRIDGE_HOME for machine A
@@ -56,7 +59,6 @@ class TestBridgeNet(unittest.TestCase):
             os.environ["BRIDGE_HOME"] = self.orig_bridge_home
         else:
             os.environ.pop("BRIDGE_HOME", None)
-        self.temp_dir.cleanup()
 
     def test_status_unpaired(self):
         """bridge_status returns paired=False when no net.json exists."""
@@ -84,8 +86,9 @@ class TestBridgeNet(unittest.TestCase):
         self.assertTrue(net_path.is_file())
 
         # Check 0600 permissions
-        mode = stat.S_IMODE(net_path.stat().st_mode)
-        self.assertEqual(mode, 0o600)
+        if os.name != "nt":
+            mode = stat.S_IMODE(net_path.stat().st_mode)
+            self.assertEqual(mode, 0o600)
 
         net_data = json.loads(net_path.read_text())
         self.assertEqual(net_data["role"], "A")
@@ -127,8 +130,9 @@ class TestBridgeNet(unittest.TestCase):
             self.assertTrue(cfg_path.is_file())
 
             # Config file has 0600 permissions
-            mode = stat.S_IMODE(cfg_path.stat().st_mode)
-            self.assertEqual(mode, 0o600)
+            if os.name != "nt":
+                mode = stat.S_IMODE(cfg_path.stat().st_mode)
+                self.assertEqual(mode, 0o600)
 
             # Config has valid fields for responder Cfg
             cfg_data = json.loads(cfg_path.read_text())
@@ -140,7 +144,8 @@ class TestBridgeNet(unittest.TestCase):
             # net.json on B has 0600 permissions and records PID
             net_b_path = bridge.get_net_path()
             self.assertTrue(net_b_path.is_file())
-            self.assertEqual(stat.S_IMODE(net_b_path.stat().st_mode), 0o600)
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(net_b_path.stat().st_mode), 0o600)
             net_b = json.loads(net_b_path.read_text())
             self.assertEqual(net_b["role"], "B")
             self.assertEqual(net_b["responder_pid"], 12345)
@@ -186,6 +191,7 @@ class TestBridgeNet(unittest.TestCase):
         # Machine A asks question
         answer = bridge.bridge_ask("What is the meaning of life?")
         self.assertEqual(answer, "42 is the answer.")
+        resp_thread.join(timeout=2.0)
 
         # Check status shows question count
         status_after = bridge.bridge_status()
@@ -237,6 +243,7 @@ class TestBridgeNet(unittest.TestCase):
         with self.assertRaises(bridge.BridgeError) as ctx:
             bridge.bridge_ask("Is this safe?")
         self.assertIn("signature", str(ctx.exception).lower())
+        resp_thread.join(timeout=2.0)
 
     def test_net_revoke_kills_process_and_cleans_up(self):
         """bridge_net_revoke sends /revoke to relay, kills responder pid, and deletes net.json."""
@@ -343,6 +350,7 @@ class TestBridgeNet(unittest.TestCase):
             _, kwargs = mock_popen.call_args
             self.assertTrue(kwargs.get("start_new_session"))
 
+    @unittest.skipIf(os.name == "nt", "file modes are Unix only")
     def test_responder_log_created_with_0600(self):
         """spawn_responder creates responder.log with 0600 permissions and leaves existing files as-is."""
         log_path = self.home_a / "responder.log"

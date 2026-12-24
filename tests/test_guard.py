@@ -2,6 +2,8 @@ import json, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests.helpers import allow_serving
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = str(ROOT / "server" / "responder.py")
 
@@ -16,6 +18,7 @@ class TestGuard(unittest.TestCase):
     """Repo under $HOME must stay readable; everything outside it must not."""
 
     def setUp(self):
+        allow_serving(self)
         self.tmp = tempfile.TemporaryDirectory(dir=os.path.expanduser("~"))
         self.repo = str(Path(self.tmp.name).resolve() / "repo")
         os.makedirs(self.repo + "/src")
@@ -53,7 +56,10 @@ class TestGuard(unittest.TestCase):
         self.assertEqual(p.returncode, 2)
 
     def test_symlink_escape_blocked(self):
-        os.symlink(self.outside, self.repo + "/link.txt")
+        try:
+            os.symlink(self.outside, self.repo + "/link.txt")
+        except OSError as e:
+            self.skipTest(f"symlinks not supported: {e}")
         self.assertEqual(guard(self.repo, "Read", file_path="link.txt"), 2)
 
     def test_build_cmd_installs_guard_hook(self):
@@ -63,7 +69,11 @@ class TestGuard(unittest.TestCase):
         settings = json.loads(cmd[cmd.index("--settings") + 1])
         hook = settings["hooks"]["PreToolUse"][0]
         self.assertEqual(hook["matcher"], "Read|Grep|Glob")
-        self.assertIn("--guard", hook["hooks"][0]["command"])
+        entry = hook["hooks"][0]
+        if responder.WINDOWS:
+            self.assertIn("--guard", entry["args"])
+        else:
+            self.assertIn("--guard", entry["command"])
         self.assertNotIn("~/**", cmd[cmd.index("--disallowedTools") + 1])
 
     def test_blocks_paths_formerly_filtered_from_questions(self):

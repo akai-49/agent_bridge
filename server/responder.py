@@ -448,7 +448,6 @@ def handle(
         if k in os.environ:
             clean_env[k] = os.environ[k]
 
-    cmd = build_cmd(q, cfg.repo_root)
     runner_kwargs: dict[str, Any] = {
         "cwd": cfg.repo_root,
         "timeout": 120,
@@ -469,6 +468,7 @@ def handle(
         runner_kwargs["errors"] = "replace"
 
     try:
+        cmd = build_cmd(q, cfg.repo_root)
         proc = runner(cmd, **runner_kwargs)
         raw = getattr(proc, "stdout", "")
         if isinstance(raw, bytes):

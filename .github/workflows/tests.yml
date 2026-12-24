@@ -30,4 +30,11 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Real Claude Code check
+        if: matrix.os == 'windows-latest' && matrix.python-version == '3.14'
+        shell: pwsh
+        run: |
+          irm https://claude.ai/install.ps1 | iex
+          $env:PATH = "$env:USERPROFILE\.local\bin;$env:PATH"
+          python -c "from server import responder; responder.check_can_serve(); print(responder.find_claude())"
       - run: python -m unittest -v
