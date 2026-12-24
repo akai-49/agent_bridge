@@ -243,6 +243,15 @@ class TestDeploy(unittest.TestCase):
             (f"{bridge.DEFAULT_RELAY}/invite", None),
         ])
 
+        with patch.object(bridge, "relay_urlopen", side_effect=fake_urlopen):
+            captured.clear()
+            with patch.dict(os.environ, {"BRIDGE_HOME": str(self.home_dir), "BRIDGE_RELAY_URL": "http://bad.example", "BRIDGE_RELAY_KEY": "sekret"}, clear=True):
+                bridge.bridge_invite("https://r2.example")
+            self.assertEqual(captured, [("https://r2.example/invite", None)])
+            with patch.dict(os.environ, {"BRIDGE_HOME": str(self.home_dir), "BRIDGE_RELAY_URL": "http://bad.example", "BRIDGE_RELAY_KEY": "sekret"}, clear=True):
+                with self.assertRaises(BridgeError):
+                    bridge.bridge_invite()
+
     def test_retry_helper_retries_503_and_fails_fast_on_400(self):
         """Shared retry helper retries 502/503/504 and connection errors up to 3 times, never 4xx."""
         attempts = 0

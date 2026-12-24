@@ -1,4 +1,5 @@
 """Tests for server/bridge.py network tools (Task 5)."""
+import io
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import threading
 import time
 import unittest
 from unittest.mock import MagicMock, patch
+import urllib.error
 
 from relay.relay import make_server
 import server.bridge as bridge
@@ -500,6 +502,37 @@ class TestBridgeNet(unittest.TestCase):
         with patch.dict(os.environ, {"BRIDGE_RELAY_URL": self.relay_url}):
             self.assertEqual(parse_token(bridge.bridge_invite())["relay_url"], self.relay_url)
         self.assertEqual(bridge.TOOLS["bridge_invite"][3], [])
+
+    def test_status_b_checks_relay(self):
+        bridge.secure_jwrite(bridge.get_net_path(), {
+            "role": "B",
+            "relay_url": self.relay_url,
+            "session_b": "sess-b-token",
+            "e2e_key": "dummy-key",
+        })
+
+        err_401 = urllib.error.HTTPError(
+            f"{self.relay_url}/poll?wait=0", 401, "Unauthorized", {}, io.BytesIO(b"")
+        )
+        with patch.object(bridge, "relay_urlopen", side_effect=err_401) as mock_urlopen:
+            with self.assertRaises(bridge.BridgeError) as cm:
+                bridge.bridge_status()
+            self.assertEqual(str(cm.exception), bridge.SESSION_REJECTED_MSG)
+            self.assertEqual(mock_urlopen.call_args.kwargs.get("backoffs"), ())
+
+        resp_204 = MagicMock()
+        resp_204.__enter__ = MagicMock(return_value=resp_204)
+        resp_204.__exit__ = MagicMock(return_value=False)
+        resp_204.status = 204
+        with patch.object(bridge, "relay_urlopen", return_value=resp_204) as mock_urlopen:
+            self.assertTrue(bridge.bridge_status()["paired"])
+            self.assertEqual(mock_urlopen.call_args.kwargs.get("backoffs"), ())
+
+        with patch.object(
+            bridge, "relay_urlopen", side_effect=urllib.error.URLError("down")
+        ) as mock_urlopen:
+            self.assertTrue(bridge.bridge_status()["paired"])
+            self.assertEqual(mock_urlopen.call_args.kwargs.get("backoffs"), ())
 
 
 if __name__ == "__main__":
