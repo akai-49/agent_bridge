@@ -619,7 +619,7 @@ class FakeDiscord:
                     g["channels"].append(cid)
                     return 201, {"id": cid, "name": ch["name"], "type": 0, "permission_overwrites": overwrites}, False
 
-            if method == "PUT" and len(parts) == 4 and parts[0] == "channels" and parts[2] == "permissions":
+            if method in ("PUT", "DELETE") and len(parts) == 4 and parts[0] == "channels" and parts[2] == "permissions":
                 cid, target_id = parts[1], parts[3]
                 ch = self._channels.get(cid)
                 if ch is None:
@@ -630,15 +630,17 @@ class FakeDiscord:
                 perms = g["members"][bid]
                 if not (perms & (MANAGE_ROLES | ADMINISTRATOR)):
                     return 403, {"message": "Missing Permissions"}, False
-                body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
-                new_ow = {
-                    "id": str(target_id),
-                    "type": int(body.get("type", 1)),
-                    "allow": str(body.get("allow", "0")),
-                    "deny": str(body.get("deny", "0")),
-                }
                 ch["overwrites"] = [o for o in ch["overwrites"] if str(o["id"]) != str(target_id)]
-                ch["overwrites"].append(new_ow)
+                if method == "PUT":
+                    body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                    ch["overwrites"].append(
+                        {
+                            "id": str(target_id),
+                            "type": int(body.get("type", 1)),
+                            "allow": str(body.get("allow", "0")),
+                            "deny": str(body.get("deny", "0")),
+                        }
+                    )
                 return 204, None, False
 
             if len(parts) == 3 and parts[0] == "channels" and parts[2] == "messages":
