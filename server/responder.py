@@ -107,8 +107,23 @@ def confine(repo_root: str, rel: str) -> str:
     return str(resolved)
 
 
+_NAME = (r"(?<![\w-])[\w-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key"
+         r"|private[_-]?key|secret[_-]?key)")
+_TYPES = (r"str|string|bytes|int|bool|boolean|number|any|none|null|undefined|true|false"
+          r"|optional|secretstr|required")
+_CONFIG_RULES = [
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"), "[REDACTED]"),
+    (re.compile(r"\bAIza[0-9A-Za-z_\-]{35}"), "[REDACTED]"),
+    (re.compile(r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*://[^\s:/@]*:)[^\s/@]+@"), r"\1[REDACTED]@"),
+    (re.compile(r"(?i)\b(bearer\s+)(?=[\w.~+/=-]*\d)[\w.~+/=-]{16,}"), r"\1[REDACTED]"),
+    (re.compile(r"""(?i)(["']?""" + _NAME + r"""["']?\s*:\s*)(["'])(?!\$\{)(.+?)\2"""), r"\1\2[REDACTED]\2"),
+    (re.compile(r"""(?i)(["']?""" + _NAME + r"""["']?\s*:[ \t]+)(?!(?:""" + _TYPES
+                + r""")\b)(?![\[<({$"'])([^\s,;`"')}\]]{6,})"""), r"\1[REDACTED]"),
+]
+
+
 def redact(text: str) -> str:
-    """Mask sensitive patterns in text (AWS keys, private keys, sk-/ghp_/xox tokens, KEY= assignments)."""
+    """Mask sensitive patterns in text (keys, tokens, URL credentials, Bearer headers, KEY=/config assignments)."""
     if not isinstance(text, str):
         return text
 
@@ -130,6 +145,10 @@ def redact(text: str) -> str:
 
     # 5. xox tokens (Slack tokens)
     text = re.sub(r"\bxox[baprs]-[a-zA-Z0-9\-]+\b", "[REDACTED]", text)
+
+    # 5b. Config-style secrets, URL credentials, Bearer headers, github_pat_, AIza
+    for pat, repl in _CONFIG_RULES:
+        text = pat.sub(repl, text)
 
     # 6. KEY=... style assignments (quoted or unquoted values)
     text = re.sub(

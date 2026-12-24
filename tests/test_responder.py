@@ -149,6 +149,43 @@ class TestResponder(unittest.TestCase):
         self.assertNotIn("secret_3", redacted6)
         self.assertIn("[REDACTED]", redacted6)
 
+    def test_redact_masks_config_style_secrets(self):
+        cases = [
+            ("password: hunter2", "hunter2"),
+            ('  db_password: "hunter2"', "hunter2"),
+            ('{"api_key": "abcd1234efgh", "x": 1}', "abcd1234efgh"),
+            ("'client-secret': 'abc'", "'abc'"),
+            ("The file has `password: changeme`.", "changeme"),
+            ("postgres://app:hunter2@db/x", "hunter2"),
+            ("redis://:hunter2@h:6379", "hunter2"),
+            ("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc", "eyJzdWIi"),
+            ("github_pat_" + "11ABCDEFG0123456789_abcdefghijklmnop", "11ABCDEFG"),
+            ("AIza" + "SyA1234567890abcdefghijklmnopqrstuv", "SyA123"),
+        ]
+        for text, secret in cases:
+            with self.subTest(text=text):
+                self.assertNotIn(secret, redact(text))
+                self.assertIn("[REDACTED]", redact(text))
+
+    def test_redact_keeps_ordinary_code_and_prose(self):
+        for text in [
+            "def login(user: str, password: str) -> str:",
+            "interface A { token: string; password?: string }",
+            "password: ${DB_PASSWORD}", "token: <your token>", "token: null",
+            '"token": {"type": "x"}', "max_tokens: 4096", "key: value",
+            "uses Bearer authentication for the API",
+            "see http://localhost:8080/a and https://x.com:443/b",
+            "git@github.com:a/b.git", "server/auth.py:42",
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(redact(text), text)
+
+    def test_redact_is_fast_on_long_lines(self):
+        start = time.monotonic()
+        for text in ("token-" * 16000, "a.b-" * 25000, "password:" * 11000):
+            redact(text)
+        self.assertLess(time.monotonic() - start, 5)
+
     def test_unsigned_question_dropped_and_logged(self):
         runner_called = False
 
