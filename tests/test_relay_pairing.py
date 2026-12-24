@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import stat
 import tempfile
 import threading
 import unittest
@@ -348,6 +349,17 @@ class TestRelayPairing(unittest.TestCase):
             "POST", "/revoke", headers={"Authorization": f"Bearer {session_a}"}
         )
         self.assertEqual(status, 401)
+
+    def test_db_created_with_0600(self):
+        from relay.relay import init_db
+        fresh_db = Path(self.temp_dir.name) / "fresh_relay.db"
+        init_db(str(fresh_db))
+        self.assertEqual(stat.S_IMODE(fresh_db.stat().st_mode), 0o600)
+        existing_db = Path(self.temp_dir.name) / "existing_relay.db"
+        existing_db.touch()
+        os.chmod(existing_db, 0o644)
+        init_db(str(existing_db))
+        self.assertEqual(stat.S_IMODE(existing_db.stat().st_mode), 0o644)
 
     def test_session_ttl_defaults_to_8h(self):
         db_path = str(Path(self.temp_dir.name) / "ttl_default.db")

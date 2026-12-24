@@ -18,6 +18,7 @@ Cross-machine mode allows an agent on Machine A to ask questions about code on M
 
 ### 1. Relay
 `bridge_invite(relay_url=None)` picks the relay URL in order: the `relay_url` argument, the `BRIDGE_RELAY_URL` env var, or the built-in default `https://agent-bridge-htg7.onrender.com`. Relay URLs must use `https://`, except `localhost`, `127.0.0.1`, or `::1`.
+`BRIDGE_RELAY_KEY` is only sent to the relay in `BRIDGE_RELAY_URL`, or to one you name explicitly when that is unset.
 
 > **Default relay caveat:** The built-in default runs on Render's free plan, so it can be asleep or unavailable, and any restart loses pairings. If you need reliability, run your own relay and set `BRIDGE_RELAY_URL`.
 
@@ -53,8 +54,9 @@ By default, Machine B answers questions asked by Machine A. Answering on Machine
 ### 3. Read-Only Responder Security
 - B's responder runs `claude -p` with `--tools Read,Grep,Glob`, `--allowedTools Read,Grep,Glob`, `--disallowedTools`, `--strict-mcp-config`, `--setting-sources ""`, `--disable-slash-commands`, `--no-session-persistence`, `--model sonnet`, `--max-turns 8`, and `--settings` (a `PreToolUse` hook running `responder.py --guard`).
 - The responder ignores the user's own settings (`--setting-sources ""`) and MCP servers (`--strict-mcp-config`), and uses Sonnet (`--model sonnet`).
-- `--disallowedTools` blocks `Bash`, `Edit`, `Write`, `WebFetch`, `WebSearch`, and `Read`/`Grep`/`Glob` on `/etc/**`, `**/.env*`, `**/.git/**`, `**/.ssh/**`, `**/.aws/**`, `**/*.pem`, `**/*.key`, `**/id_rsa*`, `**/id_ed25519*`, `**/*credential*`, `**/*secret*`, `**/.npmrc`, `**/.*`, and `**/.*/**`.
-- `--guard` runs on every `Read`, `Grep`, and `Glob` call to confine paths inside the repository root, block `..` traversal, `~`, symlinks escaping the repo, and dotfiles/hidden paths, and restrict `Read` to allowlisted text/code extensions.
+- `--disallowedTools` blocks `Bash`, `Edit`, `Write`, `WebFetch`, `WebSearch`, and `Read`/`Grep`/`Glob` on `/etc/**`, `**/.env*`, `**/.git/**`, `**/.ssh/**`, `**/.aws/**`, `**/*.pem`, `**/*.key`, `**/id_rsa*`, `**/id_ed25519*`, `**/*credential*`, `**/*secret*`, `**/.npmrc`, `**/.*`, `**/.*/**`, `**/*.env`, `**/*.env.*`, `**/*.ini`, `**/*.cfg`, `**/*.conf`, `**/*.properties`, `**/*.tfvars`, `**/*.tfstate*`, `**/*.p12`, `**/*.pfx`, and `**/*.jks`.
+- `--guard` runs on every `Read`, `Grep`, and `Glob` call to confine paths inside the repository root, block `..` traversal, `~`, symlinks escaping the repo, and dotfiles/hidden paths, and restrict `Read` (and `Grep` on existing files) to allowlisted text/code extensions.
+- Relay HTTP redirects are refused so bearer tokens are never forwarded.
 - Execution environment is scrubbed (passes only `PATH`, `HOME`, `USER`, and `LOGNAME`).
 - Output is scrubbed with automated regex redaction (AWS keys, private keys, `sk-`/`gh*`/`xox*` tokens, `KEY=` assignments).
 - All requests, questions, answers, and rejections are logged to `~/.claude-bridge/audit.jsonl`.

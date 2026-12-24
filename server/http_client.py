@@ -15,6 +15,14 @@ DEFAULT_BACKOFFS: tuple[float, ...] = (3.0, 6.0, 12.0)
 RETRY_STATUS_CODES = frozenset({502, 503, 504})
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
+
 def relay_urlopen(
     req: Union[urllib.request.Request, str],
     timeout: float = DEFAULT_TIMEOUT,
@@ -31,7 +39,7 @@ def relay_urlopen(
 
     while True:
         try:
-            return urllib.request.urlopen(req, timeout=timeout)
+            return _OPENER.open(req, timeout=timeout)
         except urllib.error.HTTPError as e:
             if e.code in RETRY_STATUS_CODES and attempt < max_retries:
                 delay = backoffs[attempt]

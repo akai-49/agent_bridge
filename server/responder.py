@@ -144,7 +144,8 @@ def redact(text: str) -> str:
 # Tool-level deny rules: enforced by claude itself, not just by the prompt.
 _SECRET_GLOBS = ["**/.env*", "**/.git/**", "**/.ssh/**", "**/.aws/**", "**/*.pem", "**/*.key",
                  "**/id_rsa*", "**/id_ed25519*", "**/*credential*", "**/*secret*", "**/.npmrc",
-                 "**/.*", "**/.*/**"]
+                 "**/.*", "**/.*/**", "**/*.env", "**/*.env.*", "**/*.ini", "**/*.cfg", "**/*.conf",
+                 "**/*.properties", "**/*.tfvars", "**/*.tfstate*", "**/*.p12", "**/*.pfx", "**/*.jks"]
 DISALLOWED = ",".join(
     [f"{t}({g})" for t in ("Read", "Grep", "Glob") for g in ["/etc/**"] + _SECRET_GLOBS]
     + ["Bash", "Edit", "Write", "WebFetch", "WebSearch"])
@@ -191,17 +192,19 @@ def build_cmd(question: str, repo_root: str | None = None) -> list[str]:
     return cmd
 
 
-def _check_inside(root: Path, v: str) -> None:
+def _check_inside(root: Path, v: str) -> Path:
     """Raise PermissionError unless v (dir or file) resolves inside root without hidden parts."""
     if v.startswith("~"):
         raise PermissionError(f"path outside repo: {v}")
     p = Path(v)
     try:
-        rel = (p if p.is_absolute() else root / p).resolve().relative_to(root)
+        resolved = (p if p.is_absolute() else root / p).resolve()
+        rel = resolved.relative_to(root)
     except ValueError:
         raise PermissionError(f"path outside repo: {v}") from None
     if any(part.startswith(".") for part in rel.parts):
         raise PermissionError(f"hidden path blocked: {v}")
+    return resolved
 
 
 def guard_main(repo_root: str) -> int:
@@ -213,10 +216,13 @@ def guard_main(repo_root: str) -> int:
         if tool == "Read":
             confine(repo_root, str(ti.get("file_path", "")))
         if ti.get("path"):
-            _check_inside(root, str(ti["path"]))
+            p_str = str(ti["path"])
+            resolved = _check_inside(root, p_str)
+            if tool == "Grep" and resolved.is_file():
+                confine(repo_root, p_str)
         for key in ("glob", "pattern") if tool == "Glob" else ("glob",):
             v = str(ti.get(key) or "")
-            if v.startswith(("/", "~")) or ".." in Path(v.replace("\\", "/")).parts:
+            if any(p.strip() == ".." for p in re.split(r"[/\\{},]", v)) or re.search(r"(^|[{,])\s*[/~\\]", v):
                 raise PermissionError(f"glob escapes repo: {v}")
     except Exception as e:
         sys.stderr.write(f"blocked by agent-bridge guard: {e}\n")
@@ -230,7 +236,8 @@ def _log_audit(audit_path: str, record: dict[str, Any]) -> None:
         p = Path(audit_path)
         p.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps(record) + "\n"
-        with open(audit_path, "a", encoding="utf-8") as f:
+        fd = os.open(audit_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with open(fd, "a", encoding="utf-8") as f:
             f.write(line)
             f.flush()
     except Exception as e:
@@ -446,11 +453,11 @@ def main(
         )
 
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                current_backoff = 1.0
+            with relay_urlopen(req, timeout=30, backoffs=()) as resp:
                 if resp.status == 200:
                     body = resp.read().decode("utf-8")
                     msg = json.loads(body)
+                    current_backoff = 1.0
                     qid = msg.get("qid") if isinstance(msg, dict) else None
                     if qid and qid in rejected_qids:
                         if stop_event is not None:
@@ -480,7 +487,7 @@ def main(
                             else:
                                 time.sleep(0.5)
                 elif resp.status == 204:
-                    pass
+                    current_backoff = 1.0
         except urllib.error.HTTPError as e:
             e.close()
             if e.code in (401, 403):

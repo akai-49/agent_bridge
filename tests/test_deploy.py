@@ -205,6 +205,44 @@ class TestDeploy(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_invite_relay_key_scoping(self):
+        """BRIDGE_RELAY_KEY is sent only to BRIDGE_RELAY_URL or an explicit relay_url when unset."""
+        captured = []
+
+        def fake_urlopen(req, **kwargs):
+            if req.full_url.endswith("/invite"):
+                captured.append((req.full_url, req.get_header("X-relay-key")))
+            resp = MagicMock()
+            resp.__enter__ = MagicMock(return_value=resp)
+            resp.__exit__ = MagicMock(return_value=False)
+            resp.read.return_value = json.dumps({
+                "invite_id": "inv-1",
+                "join_secret": "join-1",
+                "poll_secret": "poll-1",
+            }).encode("utf-8")
+            return resp
+
+        with patch.object(bridge, "relay_urlopen", side_effect=fake_urlopen):
+            # 1. BRIDGE_RELAY_URL set, relay_url omitted -> sends key
+            with patch.dict(os.environ, {"BRIDGE_HOME": str(self.home_dir), "BRIDGE_RELAY_URL": "https://r1.example/", "BRIDGE_RELAY_KEY": "sekret"}, clear=True):
+                bridge.bridge_invite()
+            # 2. BRIDGE_RELAY_URL set, different relay_url passed -> does NOT send key
+            with patch.dict(os.environ, {"BRIDGE_HOME": str(self.home_dir), "BRIDGE_RELAY_URL": "https://r1.example/", "BRIDGE_RELAY_KEY": "sekret"}, clear=True):
+                bridge.bridge_invite("https://r2.example")
+            # 3. BRIDGE_RELAY_URL unset, relay_url passed explicitly -> sends key
+            with patch.dict(os.environ, {"BRIDGE_HOME": str(self.home_dir), "BRIDGE_RELAY_KEY": "sekret"}, clear=True):
+                bridge.bridge_invite("https://r2.example")
+            # 4. BRIDGE_RELAY_URL unset, relay_url omitted (built-in default) -> does NOT send key
+            with patch.dict(os.environ, {"BRIDGE_HOME": str(self.home_dir), "BRIDGE_RELAY_KEY": "sekret"}, clear=True):
+                bridge.bridge_invite()
+
+        self.assertEqual(captured, [
+            ("https://r1.example/invite", "sekret"),
+            ("https://r2.example/invite", None),
+            ("https://r2.example/invite", "sekret"),
+            (f"{bridge.DEFAULT_RELAY}/invite", None),
+        ])
+
     def test_retry_helper_retries_503_and_fails_fast_on_400(self):
         """Shared retry helper retries 502/503/504 and connection errors up to 3 times, never 4xx."""
         attempts = 0
@@ -258,6 +296,55 @@ class TestDeploy(unittest.TestCase):
             flaky_server.shutdown()
             flaky_server.server_close()
 
+    def test_relay_urlopen_refuses_redirects(self):
+        """relay_urlopen raises HTTPError 302 and never contacts the redirect target."""
+        target_hits = []
+
+        class TargetHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def do_GET(self):
+                target_hits.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+        target_srv = HTTPServer(("127.0.0.1", 0), TargetHandler)
+        t_port = target_srv.server_address[1]
+        threading.Thread(target=target_srv.serve_forever, daemon=True).start()
+
+        class RedirectHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{t_port}/steal")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        redir_srv = HTTPServer(("127.0.0.1", 0), RedirectHandler)
+        r_port = redir_srv.server_address[1]
+        threading.Thread(target=redir_srv.serve_forever, daemon=True).start()
+
+        try:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{r_port}/poll",
+                headers={"Authorization": "Bearer secret-token"},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                relay_urlopen(req, backoffs=())
+            self.assertEqual(cm.exception.code, 302)
+            cm.exception.close()
+            self.assertEqual(target_hits, [])
+        finally:
+            redir_srv.shutdown()
+            redir_srv.server_close()
+            target_srv.shutdown()
+            target_srv.server_close()
+
     def test_responder_loop_survives_connection_error_then_exits_on_401(self):
         """Responder loop keeps retrying on connection errors/5xx and exits only on 401 after audit log."""
         poll_count = 0
@@ -296,7 +383,8 @@ class TestDeploy(unittest.TestCase):
 
         try:
             # Run responder loop; it should retry on 503, then exit on 401
-            with patch("time.sleep", return_value=None):
+            # 10 sleeps, then StopIteration: a blocked connection fails the test instead of spinning
+            with patch("time.sleep", side_effect=[None] * 10):
                 responder.main(cfg, once=False)
 
             self.assertGreaterEqual(poll_count, 2)
@@ -351,9 +439,52 @@ class TestDeploy(unittest.TestCase):
         )
 
         try:
-            with patch("time.sleep", return_value=None):
+            with patch("time.sleep", side_effect=[None] * 10):
                 responder.main(cfg, once=False)
             self.assertEqual(poll_count, 2)
+        finally:
+            poll_server.shutdown()
+            poll_server.server_close()
+
+    def test_responder_backoff_grows_on_html_200(self):
+        """Three HTML 200 responses then 401 produce growing sleep delays (1, 2, 4)."""
+        poll_count = 0
+
+        class HtmlThen401Handler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def do_GET(self):
+                nonlocal poll_count
+                poll_count += 1
+                if poll_count <= 3:
+                    body = b"<html>waking</html>"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(401)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+
+        poll_server = HTTPServer(("127.0.0.1", 0), HtmlThen401Handler)
+        p_port = poll_server.server_address[1]
+        threading.Thread(target=poll_server.serve_forever, daemon=True).start()
+
+        cfg = Cfg(
+            repo_root=str(self.temp_path),
+            relay_url=f"http://127.0.0.1:{p_port}",
+            session_b="test-session-b",
+            e2e_key="test-key",
+            audit_path=str(self.home_dir / "audit.jsonl"),
+        )
+        try:
+            with patch("time.sleep", side_effect=[None] * 10) as slept:
+                responder.main(cfg, once=False)
+            self.assertEqual(poll_count, 4)
+            self.assertEqual([c.args[0] for c in slept.call_args_list], [1.0, 2.0, 4.0])
         finally:
             poll_server.shutdown()
             poll_server.server_close()

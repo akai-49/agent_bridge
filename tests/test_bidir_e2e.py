@@ -141,8 +141,9 @@ class TestBidirEndToEnd(unittest.TestCase):
                 os.environ.pop("BRIDGE_PATH", None)
 
     def _spawn_dummy_proc(self) -> int:
+        cfg_path = str(bridge.get_net_dir() / "responder_config.json")
         proc = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(60)", "responder.py"],
+            [sys.executable, "-c", "import time; time.sleep(60)", cfg_path],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -235,8 +236,8 @@ class TestBidirEndToEnd(unittest.TestCase):
             with patch.object(bridge, "spawn_responder", return_value=self._spawn_dummy_proc()):
                 bridge.bridge_join(token, confirm_relay=self.relay_url)
 
-        dummy_pid = self._spawn_dummy_proc()
         with self.on_machine_a():
+            dummy_pid = self._spawn_dummy_proc()
             with patch.object(bridge, "spawn_responder", return_value=dummy_pid):
                 res1 = bridge.bridge_serve(confirm_folder=str(self.repo_a))
                 self.assertIn("serving", res1.lower())
@@ -326,8 +327,8 @@ class TestBidirEndToEnd(unittest.TestCase):
             self.assertIsNone(status_a_init["serving_folder"])
 
         # B joins
-        dummy_pid_b = self._spawn_dummy_proc()
         with self.on_machine_b():
+            dummy_pid_b = self._spawn_dummy_proc()
             with patch.object(bridge, "spawn_responder", return_value=dummy_pid_b):
                 bridge.bridge_join(token, confirm_relay=self.relay_url)
             status_b = bridge.bridge_status()
@@ -355,26 +356,24 @@ class TestBidirEndToEnd(unittest.TestCase):
             token = bridge.bridge_invite(self.relay_url)
 
         cfg_b_paths = []
-        dummy_proc_b = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(60)", "responder.py"],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-        self.subprocesses.append(dummy_proc_b)
-
         with self.on_machine_b():
+            dummy_proc_b = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(60)", str(bridge.get_net_dir() / "responder_config.json")],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            self.subprocesses.append(dummy_proc_b)
             with patch.object(bridge, "spawn_responder", side_effect=lambda p: cfg_b_paths.append(p) or dummy_proc_b.pid):
                 bridge.bridge_join(token, confirm_relay=self.relay_url)
 
         thread_b = self._start_responder_thread(cfg_b_paths[0], lambda cmd, **kw: FakeCompletedProcess(stdout="ok"))
 
         cfg_a_paths = []
-        dummy_proc_a = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(60)", "responder.py"],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-        self.subprocesses.append(dummy_proc_a)
-
         with self.on_machine_a():
+            dummy_proc_a = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(60)", str(bridge.get_net_dir() / "responder_config.json")],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            self.subprocesses.append(dummy_proc_a)
             with patch.object(bridge, "spawn_responder", side_effect=lambda p: cfg_a_paths.append(p) or dummy_proc_a.pid):
                 bridge.bridge_serve(confirm_folder=str(self.repo_a))
 

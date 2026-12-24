@@ -77,7 +77,10 @@ class TestLocalTools(unittest.TestCase):
         self.assertEqual(bridge.t_read("peer", "big.txt", offset=2000), "[file has 1000 lines]")
 
     def test_read_caps_long_lines(self):
-        self.assertLess(len(bridge.t_read("peer", "min.js")), 41_000)
+        out = bridge.t_read("peer", "min.js")
+        self.assertLess(len(out), 41_000)
+        self.assertTrue(out.startswith("a" * 40_000))
+        self.assertIn("capped at 40,000 chars", out)
 
     def test_grep_skips_denied_and_symlinks(self):
         self.assertEqual(bridge.t_grep("peer", "needle"), "src/a.py:2: needle = 2")

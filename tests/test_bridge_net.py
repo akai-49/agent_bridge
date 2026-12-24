@@ -341,6 +341,25 @@ class TestBridgeNet(unittest.TestCase):
             _, kwargs = mock_popen.call_args
             self.assertTrue(kwargs.get("start_new_session"))
 
+    def test_responder_log_created_with_0600(self):
+        """spawn_responder creates responder.log with 0600 permissions and leaves existing files as-is."""
+        log_path = self.home_a / "responder.log"
+        dummy_cfg = str(self.base_dir / "dummy.json")
+        with patch("subprocess.Popen") as mock_popen:
+            mock_proc = MagicMock()
+            mock_proc.pid = 77778
+            mock_popen.return_value = mock_proc
+            bridge.spawn_responder(dummy_cfg)
+        self.assertEqual(stat.S_IMODE(log_path.stat().st_mode), 0o600)
+
+        os.chmod(log_path, 0o644)
+        with patch("subprocess.Popen") as mock_popen:
+            mock_proc = MagicMock()
+            mock_proc.pid = 77779
+            mock_popen.return_value = mock_proc
+            bridge.spawn_responder(dummy_cfg)
+        self.assertEqual(stat.S_IMODE(log_path.stat().st_mode), 0o644)
+
     def test_mcp_handle_bridge_tools(self):
         """MCP handle executes bridge network tools via tools/call."""
         import io
@@ -365,6 +384,28 @@ class TestBridgeNet(unittest.TestCase):
         status_dict = json.loads(text)
         self.assertFalse(status_dict["paired"])
 
+    def test_mcp_handle_catches_unexpected_exception(self):
+        """MCP handle catches non-BridgeError exceptions in tools/call and sends an isError reply."""
+        import io
+        stdout_buf = io.StringIO()
+        with patch.dict(bridge.TOOLS, {"bridge_status": (MagicMock(side_effect=OSError("boom")), *bridge.TOOLS["bridge_status"][1:])}), \
+             patch("sys.stdout", stdout_buf):
+            req = {
+                "jsonrpc": "2.0",
+                "id": "req-err",
+                "method": "tools/call",
+                "params": {
+                    "name": "bridge_status",
+                    "arguments": {},
+                },
+            }
+            bridge.handle(req)
+
+        resp = json.loads(stdout_buf.getvalue())
+        self.assertEqual(resp["id"], "req-err")
+        self.assertTrue(resp["result"]["isError"])
+        self.assertEqual(resp["result"]["content"][0]["text"], "error: boom")
+
     def test_two_projects_keep_separate_pairings(self):
         self.addCleanup(os.environ.pop, "BRIDGE_PATH", None)
         ids = {}
@@ -382,9 +423,11 @@ class TestBridgeNet(unittest.TestCase):
         return p
 
     def test_dead_responder_is_not_alive(self):
-        pid = bridge.spawn_responder("/nonexistent.json")
-        time.sleep(1.5)
-        self.assertFalse(bridge.is_responder_alive(pid))
+        cfg = str(bridge.get_net_dir() / "responder_config.json")
+        p = subprocess.Popen([sys.executable, "-c", "pass", cfg])
+        self.addCleanup(p.wait)
+        time.sleep(0.5)
+        self.assertFalse(bridge.is_responder_alive(p.pid))
 
     def test_revoke_never_signals_a_reused_pid(self):
         other = self._sleeper()
@@ -395,8 +438,22 @@ class TestBridgeNet(unittest.TestCase):
         time.sleep(0.3)
         self.assertIsNone(other.poll())
 
+    def test_other_folders_responder_is_not_ours(self):
+        other_dir = self.base_dir / "other_folder"
+        other_dir.mkdir(exist_ok=True)
+        with patch.dict(os.environ, {"BRIDGE_PATH": str(other_dir)}):
+            other_cfg = str(bridge.get_net_dir() / "responder_config.json")
+        other = self._sleeper(other_cfg)
+        self.assertFalse(bridge.is_responder_alive(other.pid))
+        bridge.bridge_invite(self.relay_url)
+        net = bridge.jread(bridge.get_net_path(), {})
+        bridge.secure_jwrite(bridge.get_net_path(), {**net, "responder_pid": other.pid})
+        bridge.bridge_net_revoke()
+        time.sleep(0.3)
+        self.assertIsNone(other.poll())
+
     def test_repairing_same_folder_stops_old_responder(self):
-        old = self._sleeper("responder.py")
+        old = self._sleeper(str(bridge.get_net_dir() / "responder_config.json"))
         bridge.bridge_invite(self.relay_url)
         net = bridge.jread(bridge.get_net_path(), {})
         bridge.secure_jwrite(bridge.get_net_path(), {**net, "responder_pid": old.pid})
@@ -424,8 +481,19 @@ class TestBridgeNet(unittest.TestCase):
     def test_relay_url_must_be_https_except_loopback(self):
         for ok in ("https://r.example/", "http://127.0.0.1:8080", "http://localhost:8080", "http://[::1]:8080"):
             self.assertEqual(bridge.check_relay_url(ok), ok.rstrip("/"))
-        for bad in ("http://r.example", "http://localhost.evil.com", "ftp://r.example", "r.example", ""):
-            with self.assertRaises(bridge.BridgeError):
+        for bad in (
+            "http://r.example",
+            "http://localhost.evil.com",
+            "ftp://r.example",
+            "r.example",
+            "",
+            "https://good.example@evil.example",
+            r"http://evil.example\@localhost:8080",
+            "https://r.example?x=1",
+            "https://r.example#x",
+            "http://[::1",
+        ):
+            with self.assertRaises(bridge.BridgeError, msg=bad):
                 bridge.check_relay_url(bad)
 
     def test_invite_uses_env_relay_when_omitted(self):

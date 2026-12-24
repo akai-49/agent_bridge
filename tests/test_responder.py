@@ -1,5 +1,6 @@
 """Tests for server/responder.py (Task 4: responder)."""
 import json
+import stat
 from tests.helpers import assert_denies
 import os
 from pathlib import Path
@@ -295,6 +296,16 @@ class TestResponder(unittest.TestCase):
         self.assertIn("multi\nline", record["q"])
         self.assertIn("multi\nline", record["a"])
 
+    def test_audit_log_created_with_0600(self):
+        from server.responder import _log_audit
+        _log_audit(self.audit_path, {"event": "test"})
+        self.assertEqual(stat.S_IMODE(Path(self.audit_path).stat().st_mode), 0o600)
+        existing = self.repo_root / "existing_audit.jsonl"
+        existing.write_text("")
+        os.chmod(existing, 0o644)
+        _log_audit(str(existing), {"event": "test2"})
+        self.assertEqual(stat.S_IMODE(existing.stat().st_mode), 0o644)
+
     def test_env_scrubbed(self):
         passed_env = {}
 
@@ -361,6 +372,8 @@ class TestResponder(unittest.TestCase):
         for tool in ("Read", "Grep", "Glob"):
             self.assertIn(f"{tool}(**/.*)", denied)
             self.assertIn(f"{tool}(**/.*/**)", denied)
+        self.assertIn("Grep(**/*.ini)", denied)
+        self.assertIn("Grep(**/*.tfvars)", denied)
         self.assertIn("file:line", cmd[2])
 
     def test_load_config(self):

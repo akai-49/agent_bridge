@@ -92,12 +92,12 @@ def is_responder_alive(pid: int) -> bool:
         return False
     try:
         res = subprocess.run(
-            ["ps", "-o", "command=", "-p", str(pid)],
+            ["ps", "-ww", "-o", "command=", "-p", str(pid)],
             capture_output=True,
             text=True,
             timeout=5,
         )
-        return res.returncode == 0 and "responder.py" in res.stdout
+        return res.returncode == 0 and str(get_net_dir() / "responder_config.json") in res.stdout
     except Exception:
         return False
 
@@ -111,7 +111,10 @@ def _check_not_home_or_parent(folder: Path | str) -> None:
 
 def spawn_responder(config_path: str) -> int:
     responder_script = Path(__file__).parent / "responder.py"
-    with open(get_home() / "responder.log", "ab") as log_f:
+    log_path = get_home() / "responder.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with open(fd, "ab") as log_f:
         proc = subprocess.Popen(
             [sys.executable, str(responder_script), str(config_path)],
             start_new_session=True,
@@ -347,12 +350,21 @@ def check_relay_url(url: str) -> str:
     clean = url.strip().rstrip("/")
     if not clean:
         raise BridgeError("relay_url must be a non-empty string")
-    parts = urllib.parse.urlsplit(clean)
-    if not parts.hostname:
+    if "@" in clean or "\\" in clean:
+        raise BridgeError(f"Invalid relay URL: '{url}'")
+    try:
+        parts = urllib.parse.urlsplit(clean)
+        hostname = parts.hostname
+        _ = parts.port
+    except ValueError as e:
+        raise BridgeError(f"Invalid relay URL: '{url}'") from e
+    if not hostname or parts.username is not None or parts.password is not None:
+        raise BridgeError(f"Invalid relay URL: '{url}'")
+    if parts.query or parts.fragment or "?" in clean or "#" in clean:
         raise BridgeError(f"Invalid relay URL: '{url}'")
     if parts.scheme == "https":
         return clean
-    if parts.scheme == "http" and parts.hostname in {"127.0.0.1", "localhost", "::1"}:
+    if parts.scheme == "http" and hostname in {"127.0.0.1", "localhost", "::1"}:
         return clean
     raise BridgeError(
         f"Relay URL must use https:// (except localhost, 127.0.0.1, or ::1): '{url}'"
@@ -360,15 +372,21 @@ def check_relay_url(url: str) -> str:
 
 
 def t_bridge_invite(relay_url=None):
-    if relay_url is None:
-        relay_url = os.environ.get("BRIDGE_RELAY_URL") or DEFAULT_RELAY
+    explicit = relay_url is not None
+    env_relay = os.environ.get("BRIDGE_RELAY_URL")
+    if not explicit:
+        relay_url = env_relay or DEFAULT_RELAY
 
     clean_relay = check_relay_url(relay_url)
     invite_url = f"{clean_relay}/invite"
     headers = {"Content-Type": "application/json"}
     relay_key = os.environ.get("BRIDGE_RELAY_KEY")
     if relay_key:
-        headers["X-Relay-Key"] = relay_key
+        if env_relay:
+            if clean_relay == check_relay_url(env_relay):
+                headers["X-Relay-Key"] = relay_key
+        elif explicit and clean_relay != DEFAULT_RELAY:
+            headers["X-Relay-Key"] = relay_key
 
     req = urllib.request.Request(
         invite_url,
@@ -1031,7 +1049,7 @@ def handle(req):
             out = TOOLS[name][0](**args)
             text = out if isinstance(out, str) else json.dumps(out, indent=1)
             reply(id_, {"content": [{"type": "text", "text": text}]})
-        except (BridgeError, TypeError) as e:
+        except Exception as e:
             reply(id_, {"content": [{"type": "text", "text": f"error: {e}"}], "isError": True})
     elif m == "ping":
         reply(id_, {})

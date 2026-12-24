@@ -63,6 +63,14 @@ def get_db_connection(db_path: str) -> sqlite3.Connection:
 
 def init_db(db_path: str) -> None:
     """Initialize SQLite database tables for invites and sessions."""
+    if db_path != ":memory:" and not db_path.startswith("file:"):
+        parent = os.path.dirname(db_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        try:
+            os.close(os.open(db_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        except FileExistsError:
+            pass
     conn = get_db_connection(db_path)
     try:
         conn.execute("""

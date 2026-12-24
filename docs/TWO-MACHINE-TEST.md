@@ -74,7 +74,7 @@ Alternatively, you can host the relay on Render's free tier instead of running n
 
 1. **Deploy:** Create a new Web Service or Blueprint from the GitHub repository (`render.yaml` sets up the service automatically with ephemeral disk at `/tmp/relay.db`).
 2. **Optional private key (`RELAY_KEY`):** If you want a private relay, set `RELAY_KEY` in the Render dashboard -> **Environment** tab.
-3. **Configure Machine A:** Export `BRIDGE_RELAY_KEY` (and optionally `BRIDGE_RELAY_URL`) in your shell before starting Claude on Machine A:
+3. **Configure Machine A:** Export `BRIDGE_RELAY_KEY` and `BRIDGE_RELAY_URL` in your shell before starting Claude on Machine A (`BRIDGE_RELAY_KEY` is only sent to the relay in `BRIDGE_RELAY_URL`, or to one you name explicitly when that is unset):
    ```bash
    export BRIDGE_RELAY_KEY="<copied-RELAY_KEY>"
    export BRIDGE_RELAY_URL="https://<your-service>.onrender.com"

@@ -69,6 +69,20 @@ class TestGuard(unittest.TestCase):
         for p in (".env", "~/.ssh/id_rsa", "../x", "/etc/passwd", ".git/config", ".gitconfig", "config.ini"):
             self.assertEqual(guard(self.repo, "Read", file_path=p), 2, p)
 
+    def test_grep_blocks_secret_files_allows_code_and_dirs(self):
+        Path(self.repo, "config.ini").write_text("pw=1")
+        Path(self.repo, "prod.env").write_text("S=1")
+        self.assertEqual(guard(self.repo, "Grep", pattern="pw", path="config.ini"), 2)
+        self.assertEqual(guard(self.repo, "Grep", pattern="S", path="prod.env"), 2)
+        self.assertEqual(guard(self.repo, "Grep", pattern="x", path="src/a.py"), 0)
+        self.assertEqual(guard(self.repo, "Grep", pattern="x", path="src"), 0)
+
+    def test_glob_checks_inside_braces(self):
+        for pat in ("{../**,*.py}", "{/etc/*,*.py}", "{*.py,~/x}", "src/{a,..}/x"):
+            self.assertEqual(guard(self.repo, "Glob", pattern=pat), 2, pat)
+        for pat in ("**/*.{ts,tsx}", "src/**/*.py"):
+            self.assertEqual(guard(self.repo, "Glob", pattern=pat), 0, pat)
+
 
 if __name__ == "__main__":
     unittest.main()
