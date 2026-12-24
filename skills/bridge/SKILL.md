@@ -13,11 +13,13 @@ Cross-project and cross-machine access via the `bridge_*` tools. Each project fo
 1. `bridge_whoami` → this peer's name. `bridge_peers` → other peers + access each way.
 2. A peer appears only after its own session has called any bridge tool once (auto-registers by folder). If missing, tell the user to run `/bridge whoami` in that project.
 3. Share my folder: `bridge_grant(peer, "read"|"write")`. Stop sharing: `bridge_revoke(peer)`.
-4. Use theirs: `bridge_ls` → `bridge_read` (→ `bridge_write` if write-granted).
+4. Use theirs: `bridge_ls` → `bridge_grep` before `bridge_read` (→ `bridge_write` if write-granted).
 5. Talk: `bridge_send(peer, text)`; receive: `bridge_inbox`.
 
 ### Cross-Machine Q&A
-1. Invite: `bridge_invite(relay_url)` creates a token to share out-of-band with peer B.
+Pairings are per folder. Pairing again in the same folder ends that folder's previous session and stops its responder. Different folders keep separate pairings, and an invite cannot be joined from the folder that created it.
+
+1. Invite: `bridge_invite(relay_url=None)` creates a token to share out-of-band with peer B. `relay_url` is optional (uses the argument, then `BRIDGE_RELAY_URL`, then `https://agent-bridge-htg7.onrender.com`; URLs must be `https://` except `localhost`/`127.0.0.1`/`::1`).
 2. Join: When given a token, first extract and display the relay host to the user. Only call `bridge_join(token, confirm_relay)` after the user explicitly answers "yes".
 3. Serve (opt-in for A): Machine A can opt-in to answer questions from B by calling `bridge_serve(confirm_folder)`. First show the user the folder and confirm they want the peer to be able to read it, then call only after an explicit "yes".
 4. Ask: Either paired side can call `bridge_ask(question)` to submit questions about the peer repo, answered automatically by the peer's read-only responder daemon.
