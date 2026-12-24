@@ -156,13 +156,13 @@ class TestGuard(unittest.TestCase):
         from server import responder
 
         with patch.object(responder, "WINDOWS", True), patch("sys.stderr", io.StringIO()):
-            for bad in ("*.PEM", "prod.env.", r"**\.git\**", "*Secret*"):
+            for bad in ("*.PEM", "prod.env.", r"**\.git\**", "*Secret*", r"**\.kube\**", "a.txt::$DATA"):
                 with self.assertRaises(PermissionError, msg=bad):
                     responder._check_glob(bad)
                 payload = json.dumps({"tool_name": "Glob", "tool_input": {"pattern": bad}})
                 with patch("sys.stdin", io.StringIO(payload)):
                     self.assertEqual(responder.guard_main(self.repo), 2, bad)
-            for ok in ("**/*.{ts,tsx}", "src/**/*.py"):
+            for ok in ("**/*.{ts,tsx}", "src/**/*.py", "./src/*.py"):
                 responder._check_glob(ok)
                 payload = json.dumps({"tool_name": "Glob", "tool_input": {"pattern": ok}})
                 with patch("sys.stdin", io.StringIO(payload)):

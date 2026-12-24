@@ -193,7 +193,7 @@ def find_claude() -> str:
         if not p.is_absolute():
             continue
         candidate = p / "claude.exe"
-        if candidate.is_file():
+        if os.path.isfile(candidate):
             return str(candidate)
     raise BridgeError(
         "claude.exe not found; install Claude Code with the native Windows installer."
@@ -315,8 +315,11 @@ def _check_glob(v: str) -> None:
     parts = re.split(r"[/\\{},]", v)
     if any(p.strip() == ".." for p in parts) or re.search(r"(^|[{,])\s*([/~\\]|[A-Za-z]:)", v):
         raise PermissionError(f"glob escapes repo: {v}")
-    if WINDOWS and any(denied(p.strip()) for p in parts if p.strip()):
-        raise PermissionError(f"glob matches denied pattern: {v}")
+    if WINDOWS:
+        for raw in parts:
+            s = raw.strip()
+            if s and (denied(s) or (s.startswith(".") and s != ".") or ":" in s):
+                raise PermissionError(f"glob matches denied pattern: {v}")
 
 
 def guard_main(repo_root: str) -> int:

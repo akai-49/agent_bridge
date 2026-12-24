@@ -278,13 +278,10 @@ def t_grep(peer, pattern, subpath="."):
             if denied(d):
                 continue
             dp = Path(root) / d
-            if dp.is_symlink():
-                continue
             try:
-                resolved = dp.resolve()
+                if dp.resolve() != dp:
+                    continue
             except OSError:
-                continue
-            if base not in resolved.parents:
                 continue
             kept.append(d)
         dirs[:] = kept

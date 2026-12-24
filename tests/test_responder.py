@@ -592,6 +592,7 @@ class TestResponder(unittest.TestCase):
 class TestResponderWindowsChecks(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
         self.repo_root = Path(self.temp_dir.name).resolve()
         self.audit_path = str(self.repo_root / "audit.jsonl")
         self.e2e_key = "test_e2e_key_1234567890abcdef"
@@ -602,9 +603,6 @@ class TestResponderWindowsChecks(unittest.TestCase):
             e2e_key=self.e2e_key,
             audit_path=self.audit_path,
         )
-
-    def tearDown(self):
-        self.temp_dir.cleanup()
 
     def test_windows_needs_claude_exe(self):
         with patch.object(responder, "WINDOWS", True), patch.dict(os.environ, {"PATH": ""}):
@@ -691,8 +689,7 @@ class TestResponderWindowsChecks(unittest.TestCase):
         (dir_only / "claude.exe").mkdir()
         (good_dir / "claude.exe").write_text("real")
 
-        orig_cwd = os.getcwd()
-        self.addCleanup(os.chdir, orig_cwd)
+        self.addCleanup(os.chdir, os.getcwd())  # runs before the temp folder is deleted
         os.chdir(cwd_dir)
 
         path_val = os.pathsep.join([".", "", "rel_dir", str(dir_only), f'"{good_dir}"'])
@@ -704,6 +701,19 @@ class TestResponderWindowsChecks(unittest.TestCase):
              patch.dict(os.environ, {"PATH": os.pathsep.join([".", "", "rel_dir"])}):
             with self.assertRaisesRegex(BridgeError, "claude.exe"):
                 responder.find_claude()
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "POSIX permissions only")
+    def test_windows_find_claude_skips_unreadable_path_dir(self):
+        locked = self.repo_root / "locked"
+        good = self.repo_root / "good"
+        locked.mkdir()
+        good.mkdir()
+        (good / "claude.exe").write_text("real")
+        os.chmod(locked, 0o000)
+        self.addCleanup(os.chmod, locked, 0o700)
+        with patch.object(responder, "WINDOWS", True), \
+             patch.dict(os.environ, {"PATH": os.pathsep.join([str(locked), str(good)])}):
+            self.assertEqual(responder.find_claude(), str(good / "claude.exe"))
 
 
 if __name__ == "__main__":

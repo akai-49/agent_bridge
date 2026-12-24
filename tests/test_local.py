@@ -161,15 +161,25 @@ class TestLocalTools(unittest.TestCase):
         outside_dir = self.peer.parent / "outside_dir"
         outside_dir.mkdir()
         (outside_dir / "leak.txt").write_text("needle\n")
+        git_dir = self.peer / ".git"
+        git_dir.mkdir()
+        (git_dir / "config").write_text("needle\n")
         try:
             os.symlink(outside_dir, self.peer / "junc")
+            os.symlink(git_dir, self.peer / "git_junc")
         except OSError as e:
             self.skipTest(f"symlinks not supported: {e}")
         orig_is_symlink = Path.is_symlink
+        orig_islink = os.path.islink
+        hidden = {"junc", "git_junc"}
         with patch.object(
             Path,
             "is_symlink",
-            lambda p: False if p.name == "junc" else orig_is_symlink(p),
+            lambda p: False if p.name in hidden else orig_is_symlink(p),
+        ), patch.object(
+            os.path,
+            "islink",
+            lambda p: False if Path(p).name in hidden else orig_islink(p),
         ):
             self.assertEqual(bridge.t_grep("peer", "needle"), "src/a.py:2: needle = 2")
 
@@ -178,8 +188,13 @@ class TestLocalTools(unittest.TestCase):
         outside_dir = self.peer.parent / "outside_junc"
         outside_dir.mkdir()
         (outside_dir / "leak.txt").write_text("needle\n")
+        git_dir = self.peer / ".git"
+        git_dir.mkdir()
+        (git_dir / "config").write_text("needle\n")
         link = self.peer / "junc"
+        git_link = self.peer / "git_junc"
         subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside_dir)], check=True)
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(git_link), str(git_dir)], check=True)
         self.assertEqual(bridge.t_grep("peer", "needle"), "src/a.py:2: needle = 2")
         with self.assertRaises(bridge.BridgeError):
             bridge.t_read("peer", "junc/leak.txt")
