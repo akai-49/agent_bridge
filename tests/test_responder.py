@@ -5,13 +5,17 @@ from tests.helpers import assert_denies
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 from relay.relay import make_server
+import server.responder as responder
 from server.responder import Cfg, build_cmd, confine, handle, main, redact
+from server.store import BridgeError
 from server.wire import a_tag, open_sealed, q_tag, seal, sign, verify
 
 
@@ -564,6 +568,62 @@ class TestResponder(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_windows_needs_claude_exe(self):
+        with patch.object(responder, "WINDOWS", True), patch("shutil.which", return_value=None):
+            with self.assertRaisesRegex(BridgeError, "claude.exe"):
+                responder.check_can_serve()
+
+    def test_windows_needs_a_claude_that_blocks_on_hook_failure(self):
+        for version, ok in (("2.1.294", False), ("2.1.295", True), ("2.2.0", True), ("garbage", False)):
+            done = subprocess.CompletedProcess([], 0, stdout=f"{version} (Claude Code)\n")
+            with self.subTest(version), patch.object(responder, "WINDOWS", True), \
+                 patch("shutil.which", return_value="C:\\c\\claude.exe"), \
+                 patch("subprocess.run", return_value=done):
+                if ok:
+                    responder.check_can_serve()
+                else:
+                    with self.assertRaisesRegex(BridgeError, "2.1.295"):
+                        responder.check_can_serve()
+
+    def test_windows_guard_runs_without_a_shell_and_blocks_on_failure(self):
+        with patch.object(responder, "WINDOWS", True), patch("shutil.which", return_value="C:\\c\\claude.exe"):
+            cmd = responder.build_cmd("q", "C:\\my repo")
+        self.assertEqual(cmd[0], "C:\\c\\claude.exe")
+        hook = json.loads(cmd[cmd.index("--settings") + 1])["hooks"]["PreToolUse"][0]["hooks"][0]
+        self.assertEqual(hook["command"], sys.executable)
+        self.assertEqual(hook["args"][1:], ["--guard", "C:\\my repo"])
+        self.assertEqual(hook["onFailure"], "block")
+
+    def test_other_systems_can_always_serve(self):
+        with patch.object(responder, "WINDOWS", False):
+            self.assertIsNone(responder.check_can_serve())
+            self.assertEqual(responder.find_claude(), "claude")
+
+    def test_windows_env_includes_systemroot_and_userprofile_not_relay_key(self):
+        passed_env = {}
+
+        def fake_runner(cmd, cwd=None, timeout=None, env=None, **kwargs):
+            nonlocal passed_env
+            passed_env = env or {}
+            return FakeCompletedProcess(stdout="ok")
+
+        sealed_q = seal(self.e2e_key, q_tag("A"), "Check Windows env")
+        sig = sign(self.e2e_key, q_tag("A"), sealed_q)
+        msg = {"qid": "q_win_env", "q": sealed_q, "sig": sig}
+
+        with patch.object(responder, "WINDOWS", True), \
+             patch("shutil.which", return_value="C:\\c\\claude.exe"), \
+             patch.dict(os.environ, {
+                 "SYSTEMROOT": "C:\\Windows",
+                 "USERPROFILE": "C:\\Users\\alice",
+                 "BRIDGE_RELAY_KEY": "super-secret-relay-key",
+             }):
+            handle(msg, self.cfg, runner=fake_runner)
+
+        self.assertEqual(passed_env.get("SYSTEMROOT"), "C:\\Windows")
+        self.assertEqual(passed_env.get("USERPROFILE"), "C:\\Users\\alice")
+        self.assertNotIn("BRIDGE_RELAY_KEY", passed_env)
 
 
 if __name__ == "__main__":

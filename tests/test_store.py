@@ -49,6 +49,13 @@ class TestStore(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 store.replace(self.p, self.p)
 
+    def test_win_colon_helper_allows_drive_prefix(self):
+        self.assertFalse(store.has_win_colon("C:\\repo\\src\\a.py"))
+        self.assertFalse(store.has_win_colon("c:/repo/src/a.py"))
+        self.assertTrue(store.has_win_colon("src/a.py::$DATA"))
+        self.assertTrue(store.has_win_colon("C:\\repo\\src\\a.py::$DATA"))
+        self.assertTrue(store.has_win_colon("C:a.py"))
+
     def test_mcp_server_reads_utf8_input(self):
         # PYTHONIOENCODING simulates a Windows console code page.
         req = {

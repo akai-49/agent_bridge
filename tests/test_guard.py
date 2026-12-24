@@ -101,9 +101,31 @@ class TestGuard(unittest.TestCase):
                     responder._check_inside(root, bad)
             self.assertEqual(responder.confine(self.repo, "src/a.py"), str(root / "src" / "a.py"))
             self.assertEqual(responder._check_inside(root, "src/a.py"), root / "src" / "a.py")
-            self.assertFalse(responder._has_win_colon("C:\\repo\\src\\a.py"))
-            self.assertFalse(responder._has_win_colon("c:/repo/src/a.py"))
-            self.assertTrue(responder._has_win_colon("C:\\repo\\src\\a.py::$DATA"))
+
+    def test_windows_blocks_resolved_credential_and_secret_paths(self):
+        sys.path.insert(0, str(ROOT))
+        from server import responder
+
+        root = Path(self.repo).resolve()
+        (root / "src" / "credentials.json").write_text("{}")
+        (root / "Secrets").mkdir()
+        (root / "Secrets" / "a.py").write_text("x = 1")
+
+        with patch.object(responder, "WINDOWS", True):
+            for bad in ("src/credentials.json", "Secrets/a.py"):
+                with self.assertRaises(PermissionError, msg=bad):
+                    responder.confine(self.repo, bad)
+            for bad in ("src/credentials.json", "Secrets", "Secrets/a.py"):
+                with self.assertRaises(PermissionError, msg=bad):
+                    responder._check_inside(root, bad)
+            self.assertEqual(responder.confine(self.repo, "src/a.py"), str(root / "src" / "a.py"))
+            self.assertEqual(responder._check_inside(root, "src/a.py"), root / "src" / "a.py")
+
+        with patch.object(responder, "WINDOWS", False):
+            self.assertEqual(responder.confine(self.repo, "src/credentials.json"), str(root / "src" / "credentials.json"))
+            self.assertEqual(responder.confine(self.repo, "Secrets/a.py"), str(root / "Secrets" / "a.py"))
+            self.assertEqual(responder._check_inside(root, "src/credentials.json"), root / "src" / "credentials.json")
+            self.assertEqual(responder._check_inside(root, "Secrets"), root / "Secrets")
 
     @unittest.skipUnless(os.name == "nt", "Windows paths")
     def test_windows_paths(self):

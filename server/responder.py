@@ -8,9 +8,10 @@ from dataclasses import dataclass
 import inspect
 import json
 import os
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -20,7 +21,7 @@ import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # allow running as a script
 from server.http_client import relay_urlopen
-from server.store import WINDOWS, utf8_stdio
+from server.store import WINDOWS, BridgeError, has_win_colon, utf8_stdio
 from server.wire import a_tag, open_sealed, other, q_tag, seal, sign, verify
 
 ALLOW_EXTENSIONS = frozenset({
@@ -49,15 +50,6 @@ class Cfg:
             self.session_b = self.session
 
 
-def _has_win_colon(raw: str) -> bool:
-    """Return True if raw contains ':' in any part outside a drive-letter root."""
-    p = PureWindowsPath(raw)
-    parts = p.parts
-    if p.is_absolute() and len(p.drive) == 2 and p.drive[0].isalpha() and p.drive[1] == ":":
-        parts = parts[1:]
-    return any(":" in part for part in parts)
-
-
 def confine(repo_root: str, rel: str) -> str:
     """Confine a relative path to repo_root.
 
@@ -74,7 +66,7 @@ def confine(repo_root: str, rel: str) -> str:
         raise PermissionError("Path cannot be empty")
     if "\0" in rel:
         raise PermissionError("Null byte in path is forbidden")
-    if WINDOWS and _has_win_colon(rel):
+    if WINDOWS and has_win_colon(rel):
         raise PermissionError(f"Colon in relative path is forbidden: {rel}")
 
     rel_norm = rel.replace("\\", "/")
@@ -109,6 +101,8 @@ def confine(repo_root: str, rel: str) -> str:
             raise PermissionError(f"Hidden or dotfile component '{part}' is forbidden in {rel}")
         if WINDOWS and ":" in part:
             raise PermissionError(f"Colon in path component '{part}' is forbidden in {rel}")
+        if WINDOWS and ("credential" in part.lower() or "secret" in part.lower()):
+            raise PermissionError(f"Sensitive path component '{part}' is forbidden in {rel}")
 
     for part in rel_path.parts:
         if part.startswith(".") and part != ".":
@@ -184,6 +178,52 @@ DISALLOWED = ",".join(
     + ["Bash", "Edit", "Write", "WebFetch", "WebSearch"])
 
 
+def find_claude() -> str:
+    """Return the Claude CLI executable path."""
+    if not WINDOWS:
+        return "claude"
+    path = shutil.which("claude.exe")
+    if not path:
+        raise BridgeError(
+            "claude.exe not found; install Claude Code with the native Windows installer."
+        )
+    return path
+
+
+def check_can_serve() -> None:
+    """Raise BridgeError if live answers are not safe to serve on this system."""
+    if not WINDOWS:
+        return None
+    claude = find_claude()
+    try:
+        done = subprocess.run(
+            [claude, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            creationflags=0x08000000,  # CREATE_NO_WINDOW
+        )
+    except Exception as e:
+        raise BridgeError(
+            f"Claude Code 2.1.295 or newer is required on Windows ({e})."
+        ) from e
+    if done.returncode != 0:
+        raise BridgeError(
+            "Claude Code 2.1.295 or newer is required on Windows (version check failed)."
+        )
+    out = done.stdout if isinstance(done.stdout, str) else (done.stdout or b"").decode("utf-8", errors="replace")
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", out)
+    if not m:
+        raise BridgeError(
+            "Claude Code 2.1.295 or newer is required on Windows (unreadable version)."
+        )
+    ver = tuple(int(g) for g in m.groups())
+    if ver < (2, 1, 295):
+        raise BridgeError(
+            f"Claude Code 2.1.295 or newer is required on Windows (found {m.group(0)})."
+        )
+
+
 def build_cmd(question: str, repo_root: str | None = None) -> list[str]:
     """Build the claude -p command with strict read-only toolset and security prompt."""
     prompt = (
@@ -197,7 +237,7 @@ def build_cmd(question: str, repo_root: str | None = None) -> list[str]:
         f"Question: {question}"
     )
     cmd = [
-        "claude",
+        find_claude(),
         "-p",
         prompt,
         "--tools",
@@ -218,9 +258,18 @@ def build_cmd(question: str, repo_root: str | None = None) -> list[str]:
     ]
     if repo_root:
         # Code-enforced confinement: every Read/Grep/Glob call is checked by guard_main().
-        guard = f"{shlex.quote(sys.executable)} {shlex.quote(os.path.abspath(__file__))} --guard {shlex.quote(repo_root)}"
+        if WINDOWS:
+            hook = {
+                "type": "command",
+                "command": sys.executable,
+                "args": [os.path.abspath(__file__), "--guard", repo_root],
+                "onFailure": "block",
+            }
+        else:
+            guard = f"{shlex.quote(sys.executable)} {shlex.quote(os.path.abspath(__file__))} --guard {shlex.quote(repo_root)}"
+            hook = {"type": "command", "command": guard}
         settings = {"hooks": {"PreToolUse": [{"matcher": "Read|Grep|Glob",
-                                              "hooks": [{"type": "command", "command": guard}]}]}}
+                                              "hooks": [hook]}]}}
         cmd += ["--settings", json.dumps(settings)]
     return cmd
 
@@ -229,7 +278,7 @@ def _check_inside(root: Path, v: str) -> Path:
     """Raise PermissionError unless v (dir or file) resolves inside root without hidden parts."""
     if v.startswith("~"):
         raise PermissionError(f"path outside repo: {v}")
-    if WINDOWS and _has_win_colon(v):
+    if WINDOWS and has_win_colon(v):
         raise PermissionError(f"colon in path is forbidden: {v}")
     p = Path(v)
     try:
@@ -241,6 +290,8 @@ def _check_inside(root: Path, v: str) -> Path:
         raise PermissionError(f"hidden path blocked: {v}")
     if WINDOWS and any(":" in part for part in rel.parts):
         raise PermissionError(f"colon in path is forbidden: {v}")
+    if WINDOWS and any("credential" in part.lower() or "secret" in part.lower() for part in rel.parts):
+        raise PermissionError(f"sensitive path blocked: {v}")
     return resolved
 
 
@@ -387,7 +438,13 @@ def handle(
     # 3. Prepare scrubbed environment (PATH, HOME, USER, LOGNAME)
     clean_env: dict[str, str] = {}
     # USER/LOGNAME are needed for claude's macOS keychain login lookup.
-    for k in ("PATH", "HOME", "USER", "LOGNAME"):
+    env_keys = ("PATH", "HOME", "USER", "LOGNAME")
+    if WINDOWS:
+        env_keys += (
+            "SYSTEMROOT", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+            "APPDATA", "LOCALAPPDATA", "PATHEXT", "TEMP", "TMP", "COMSPEC",
+        )
+    for k in env_keys:
         if k in os.environ:
             clean_env[k] = os.environ[k]
 

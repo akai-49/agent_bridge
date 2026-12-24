@@ -5,7 +5,7 @@ import json
 import os
 import sys
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 WINDOWS: bool = os.name == "nt"
@@ -60,6 +60,15 @@ def secure_jwrite(p: Path, data: dict) -> None:
         os.chmod(p, 0o600)
     except OSError:
         pass
+
+
+def has_win_colon(raw: str) -> bool:
+    """Return True if raw contains ':' in any part outside a drive-letter root."""
+    p = PureWindowsPath(raw)
+    parts = p.parts
+    if p.is_absolute() and len(p.drive) == 2 and p.drive[0].isalpha() and p.drive[1] == ":":
+        parts = parts[1:]
+    return any(":" in part for part in parts)
 
 
 def utf8_stdio() -> None:

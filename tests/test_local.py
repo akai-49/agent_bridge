@@ -152,13 +152,6 @@ class TestLocalTools(unittest.TestCase):
             base, target = bridge.resolve("peer", peers, "src/a.py", "read")
             self.assertEqual(target, base / "src" / "a.py")
 
-    def test_win_colon_helper_allows_drive_prefix(self):
-        self.assertFalse(bridge._has_win_colon("C:\\repo\\src\\a.py"))
-        self.assertFalse(bridge._has_win_colon("c:/repo/src/a.py"))
-        self.assertTrue(bridge._has_win_colon("src/a.py::$DATA"))
-        self.assertTrue(bridge._has_win_colon("C:\\repo\\src\\a.py::$DATA"))
-        self.assertTrue(bridge._has_win_colon("C:a.py"))
-
 
 if __name__ == "__main__":
     unittest.main()

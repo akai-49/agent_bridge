@@ -20,15 +20,16 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # allow running as a script
-from server import wire
+from server import responder, wire
 from server.http_client import relay_urlopen
 from server.store import (
     WINDOWS,
     BridgeError,
     get_home,
+    has_win_colon,
     jread,
     jwrite,
     secure_jwrite,
@@ -65,13 +66,29 @@ def is_responder_alive(pid: int) -> bool:
     if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
         return False
     try:
+        cfg_path = get_net_dir() / "responder_config.json"
+        if WINDOWS:
+            res = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                creationflags=0x08000000,  # CREATE_NO_WINDOW
+            )
+            needle = str(Path(*cfg_path.parts[-2:]))
+            return res.returncode == 0 and needle in (res.stdout or "")
         res = subprocess.run(
             ["ps", "-ww", "-o", "command=", "-p", str(pid)],
             capture_output=True,
             text=True,
             timeout=5,
         )
-        return res.returncode == 0 and str(get_net_dir() / "responder_config.json") in res.stdout
+        return res.returncode == 0 and str(cfg_path) in res.stdout
     except Exception:
         return False
 
@@ -89,12 +106,17 @@ def spawn_responder(config_path: str) -> int:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with open(fd, "ab") as log_f:
+        kwargs = {
+            "start_new_session": True,
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": log_f,
+        }
+        if WINDOWS:
+            kwargs["creationflags"] = 0x08000200  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
         proc = subprocess.Popen(
             [sys.executable, str(responder_script), str(config_path)],
-            start_new_session=True,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=log_f,
+            **kwargs,
         )
     return proc.pid
 
@@ -132,15 +154,6 @@ def need_peer(peers, peer):
         raise BridgeError(f"unknown peer '{peer}'. Known: {sorted(peers)}")
 
 
-def _has_win_colon(raw: str) -> bool:
-    """Return True if raw contains ':' in any part outside a drive-letter root."""
-    p = PureWindowsPath(raw)
-    parts = p.parts
-    if p.is_absolute() and len(p.drive) == 2 and p.drive[0].isalpha() and p.drive[1] == ":":
-        parts = parts[1:]
-    return any(":" in part for part in parts)
-
-
 def denied(name: str) -> bool:
     low = name.lower()
     base = low.split(":", 1)[0].rstrip(". ")
@@ -151,7 +164,7 @@ def resolve(owner, peers, rel, need):
     user = me()[0]
     if access(user, owner) < MODES[need]:
         raise BridgeError(f"no '{need}' access to '{owner}'. Ask its owner to grant it.")
-    if WINDOWS and _has_win_colon(str(rel)):
+    if WINDOWS and has_win_colon(str(rel)):
         raise BridgeError(f"':' is not allowed in '{rel}'")
     base = Path(peers[owner]["path"]).resolve()
     target = (base / rel).resolve()
@@ -462,6 +475,8 @@ def t_bridge_join(token, confirm_relay):
     if existing.get("invite_id") == parsed["invite_id"]:
         raise BridgeError("This invite was created in this folder. Join from the other project.")
 
+    responder.check_can_serve()
+
     join_url = f"{token_relay}/join"
     join_payload = {
         "invite_id": parsed["invite_id"],
@@ -541,6 +556,7 @@ def t_bridge_serve(confirm_folder):
         )
 
     _check_not_home_or_parent(current_folder)
+    responder.check_can_serve()
 
     net_file = get_net_path()
     if not net_file.is_file():
@@ -934,7 +950,7 @@ def t_bridge_net_revoke():
     if pid and isinstance(pid, int) and is_responder_alive(pid):
         try:
             os.kill(pid, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError):
+        except OSError:
             pass
 
     cfg_path = net.get("config_path")

@@ -534,6 +534,60 @@ class TestBridgeNet(unittest.TestCase):
             self.assertTrue(bridge.bridge_status()["paired"])
             self.assertEqual(mock_urlopen.call_args.kwargs.get("backoffs"), ())
 
+    def test_windows_refusal_on_join_and_serve_without_network(self):
+        repo = self.base_dir / "repo"
+        repo.mkdir(exist_ok=True)
+        token = make_token(self.relay_url, "inv1", "jsec1", "e2ekey1")
+        with patch.dict(os.environ, {"BRIDGE_PATH": str(repo)}), \
+             patch("server.responder.check_can_serve", side_effect=bridge.BridgeError("needs claude.exe")), \
+             patch.object(bridge, "relay_urlopen") as net:
+            with self.assertRaisesRegex(bridge.BridgeError, "claude.exe"):
+                bridge.bridge_join(token, confirm_relay=self.relay_url)
+            net.assert_not_called()
+
+            bridge.secure_jwrite(bridge.get_net_path(), {
+                "role": "A",
+                "relay_url": self.relay_url,
+                "invite_id": "inv1",
+                "poll_secret": "psec1",
+                "e2e_key": "e2ekey1",
+            })
+            with patch.object(bridge, "spawn_responder") as spawn:
+                with self.assertRaisesRegex(bridge.BridgeError, "claude.exe"):
+                    bridge.bridge_serve(str(repo))
+                net.assert_not_called()
+                spawn.assert_not_called()
+
+    def test_windows_finds_the_responder_by_command_line(self):
+        cfg = str(bridge.get_net_dir() / "responder_config.json")
+        for out, alive in ((f"python.exe responder.py {cfg}", True), ("notepad.exe", False), ("", False)):
+            done = subprocess.CompletedProcess([], 0, stdout=out)
+            with self.subTest(out), patch.object(bridge, "WINDOWS", True), \
+                 patch("subprocess.run", return_value=done) as run:
+                self.assertEqual(bridge.is_responder_alive(4321), alive)
+                self.assertEqual(run.call_args[0][0][0], "powershell")
+
+    def test_windows_responder_starts_without_a_window(self):
+        with patch.object(bridge, "WINDOWS", True), patch("subprocess.Popen") as popen:
+            popen.return_value.pid = 5
+            bridge.spawn_responder("cfg.json")
+        self.assertEqual(popen.call_args[1]["creationflags"], 0x08000200)
+
+    def test_net_revoke_ignores_oserror_on_kill(self):
+        bridge.secure_jwrite(bridge.get_net_path(), {
+            "role": "B",
+            "relay_url": self.relay_url,
+            "session_b": "sess-b-token",
+            "e2e_key": "dummy-key",
+            "responder_pid": 99999,
+        })
+        with patch.object(bridge, "relay_urlopen", side_effect=OSError("no net")), \
+             patch.object(bridge, "is_responder_alive", return_value=True), \
+             patch("os.kill", side_effect=OSError("access denied")):
+            res = bridge.bridge_net_revoke()
+        self.assertIn("revoked", res.lower())
+        self.assertFalse(bridge.get_net_path().exists())
+
 
 if __name__ == "__main__":
     unittest.main()

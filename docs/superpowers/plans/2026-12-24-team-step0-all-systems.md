@@ -203,7 +203,7 @@ def test_other_systems_can_always_serve(self):
 
 # tests/test_bridge_net.py
 def test_windows_refusal_happens_before_the_invite_is_used(self):
-    token = bridge.bridge_invite(self.relay_url)
+    token = make_token(self.relay_url, "inv1", "jsec1", "key1")  # not an invite made in this folder
     with patch("server.responder.check_can_serve", side_effect=bridge.BridgeError("needs claude.exe")), \
          patch.object(bridge, "relay_urlopen") as net:
         with self.assertRaisesRegex(bridge.BridgeError, "claude.exe"):
