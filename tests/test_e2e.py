@@ -282,7 +282,7 @@ class TestEndToEnd(unittest.TestCase):
         with self.on_machine_a():
             # Trigger lazy session fetch if needed
             bridge.bridge_status()
-            net_a = json.loads((self.home_a / "net.json").read_text())
+            net_a = json.loads(bridge.get_net_path().read_text())
             session_a = net_a["session_a"]
 
         # An attacker/third party with session_a injects a forged question directly to the relay.
