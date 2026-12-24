@@ -86,17 +86,18 @@ def secure_jwrite(p: Path, data: dict) -> None:
         pass
 
 
-def is_pid_alive(pid: int) -> bool:
-    if not isinstance(pid, int) or pid <= 0:
+def is_responder_alive(pid: int) -> bool:
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
         return False
     try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
+        res = subprocess.run(
+            ["ps", "-o", "command=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return res.returncode == 0 and "responder.py" in res.stdout
+    except Exception:
         return False
 
 
@@ -234,6 +235,8 @@ def t_read(peer, path, offset=1, limit=400):
     lines = target.read_text(errors="replace").splitlines(keepends=True)
     total = len(lines)
     start = offset - 1
+    if total and start >= total:
+        return f"[file has {total} lines]"
     kept = []
     size = 0
     char_capped = False
@@ -276,7 +279,7 @@ def t_grep(peer, pattern, subpath="."):
             if denied(fname):
                 continue
             p = Path(root) / fname
-            if p.is_symlink():
+            if p.is_symlink() or not p.is_file():
                 continue
             try:
                 if p.stat().st_size > MAX_READ:
@@ -297,6 +300,8 @@ def t_grep(peer, pattern, subpath="."):
                 break
         if capped:
             break
+    if not matches:
+        return "no matches"
     if capped:
         matches.append("[stopped at 50 matches; narrow subpath or pattern]")
     return "\n".join(matches)
@@ -378,6 +383,8 @@ def t_bridge_invite(relay_url):
     if not invite_id or not join_secret or not poll_secret:
         raise BridgeError("Relay response missing required fields")
 
+    t_bridge_net_revoke()
+
     e2e_key = secrets.token_urlsafe(32)
 
     net_data = {
@@ -415,6 +422,10 @@ def t_bridge_join(token, confirm_relay):
             f"Relay confirmation failed: '{confirm_relay}' does not match token's relay '{parsed['relay_url']}'"
         )
 
+    existing = jread(get_net_path(), {})
+    if existing.get("invite_id") == parsed["invite_id"]:
+        raise BridgeError("This invite was created in this folder. Join from the other project.")
+
     join_url = f"{token_relay}/join"
     join_payload = {
         "invite_id": parsed["invite_id"],
@@ -445,6 +456,8 @@ def t_bridge_join(token, confirm_relay):
         raise
     except Exception as e:
         raise BridgeError(f"Failed to join bridge relay: {e}") from e
+
+    t_bridge_net_revoke()
 
     config_path = get_net_dir() / "responder_config.json"
     audit_path = get_home() / "audit.jsonl"
@@ -553,7 +566,7 @@ def t_bridge_serve(confirm_folder):
 
     existing_pid = net.get("responder_pid")
     serving_folder = net.get("serving_folder") or current_folder
-    if existing_pid and is_pid_alive(existing_pid):
+    if existing_pid and is_responder_alive(existing_pid):
         return f"already serving {serving_folder}"
 
     config_path = get_net_dir() / "responder_config.json"
@@ -803,7 +816,7 @@ def t_bridge_status():
             paired = True
 
     pid = net.get("responder_pid")
-    serving = bool(pid and is_pid_alive(pid))
+    serving = bool(pid and is_responder_alive(pid))
     serving_folder = net.get("serving_folder") if serving else None
 
     return {
@@ -837,7 +850,7 @@ def t_bridge_net_revoke():
                     headers={"X-Poll-Secret": poll_secret},
                     method="GET",
                 )
-                with relay_urlopen(req) as resp:
+                with relay_urlopen(req, timeout=5, backoffs=()) as resp:
                     if resp.status == 200:
                         sess_data = json.loads(resp.read().decode("utf-8"))
                         session_token = sess_data.get("session_a")
@@ -856,13 +869,13 @@ def t_bridge_net_revoke():
                 },
                 method="POST",
             )
-            with relay_urlopen(req):
+            with relay_urlopen(req, timeout=5, backoffs=()):
                 pass
         except Exception:
             pass
 
     pid = net.get("responder_pid")
-    if pid and isinstance(pid, int):
+    if pid and isinstance(pid, int) and is_responder_alive(pid):
         try:
             os.kill(pid, signal.SIGTERM)
         except (ProcessLookupError, PermissionError):

@@ -73,11 +73,21 @@ class TestLocalTools(unittest.TestCase):
     def test_read_small_file_is_unchanged(self):
         self.assertEqual(bridge.t_read("peer", "src/a.py"), "x = 1\nneedle = 2\n")
 
+    def test_read_offset_past_end(self):
+        self.assertEqual(bridge.t_read("peer", "big.txt", offset=2000), "[file has 1000 lines]")
+
     def test_read_caps_long_lines(self):
         self.assertLess(len(bridge.t_read("peer", "min.js")), 41_000)
 
     def test_grep_skips_denied_and_symlinks(self):
         self.assertEqual(bridge.t_grep("peer", "needle"), "src/a.py:2: needle = 2")
+
+    def test_grep_skips_named_pipe(self):
+        os.mkfifo(self.peer / "pipe.txt")
+        self.assertEqual(bridge.t_grep("peer", "needle"), "src/a.py:2: needle = 2")
+
+    def test_grep_no_matches(self):
+        self.assertEqual(bridge.t_grep("peer", "nonexistent_xyz_pattern"), "no matches")
 
     def test_grep_bad_regex(self):
         with self.assertRaises(bridge.BridgeError):

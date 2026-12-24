@@ -142,7 +142,7 @@ class TestBidirEndToEnd(unittest.TestCase):
 
     def _spawn_dummy_proc(self) -> int:
         proc = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(60)"],
+            [sys.executable, "-c", "import time; time.sleep(60)", "responder.py"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -356,7 +356,7 @@ class TestBidirEndToEnd(unittest.TestCase):
 
         cfg_b_paths = []
         dummy_proc_b = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(60)"],
+            [sys.executable, "-c", "import time; time.sleep(60)", "responder.py"],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         self.subprocesses.append(dummy_proc_b)
@@ -369,7 +369,7 @@ class TestBidirEndToEnd(unittest.TestCase):
 
         cfg_a_paths = []
         dummy_proc_a = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(60)"],
+            [sys.executable, "-c", "import time; time.sleep(60)", "responder.py"],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         self.subprocesses.append(dummy_proc_a)

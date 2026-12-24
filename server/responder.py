@@ -498,7 +498,7 @@ def main(
             else:
                 time.sleep(current_backoff)
             current_backoff = min(current_backoff * 2, 30.0)
-        except (urllib.error.URLError, TimeoutError, OSError):
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
             if stop_event is not None:
                 stop_event.wait(current_backoff)
             else:
