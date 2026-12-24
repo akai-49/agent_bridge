@@ -313,6 +313,51 @@ class TestDeploy(unittest.TestCase):
             poll_server.shutdown()
             poll_server.server_close()
 
+    def test_responder_loop_survives_html_200(self):
+        """Responder loop survives non-JSON 200 (e.g. HTML) and exits on 401."""
+        poll_count = 0
+
+        class HtmlPollHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def do_GET(self):
+                nonlocal poll_count
+                poll_count += 1
+                if poll_count == 1:
+                    body = b"<html>"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(401)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+
+        poll_server = HTTPServer(("127.0.0.1", 0), HtmlPollHandler)
+        p_port = poll_server.server_address[1]
+        t = threading.Thread(target=poll_server.serve_forever, daemon=True)
+        t.start()
+
+        audit_path = str(self.home_dir / "audit.jsonl")
+        cfg = Cfg(
+            repo_root=str(self.temp_path),
+            relay_url=f"http://127.0.0.1:{p_port}",
+            session_b="test-session-b",
+            e2e_key="test-key",
+            audit_path=audit_path,
+        )
+
+        try:
+            with patch("time.sleep", return_value=None):
+                responder.main(cfg, once=False)
+            self.assertEqual(poll_count, 2)
+        finally:
+            poll_server.shutdown()
+            poll_server.server_close()
+
     def test_established_session_401_friendlier_message(self):
         """Friendly message when established session is rejected (401) in bridge_ask/bridge_status."""
         server = make_server(self.db_path, "127.0.0.1", 0)

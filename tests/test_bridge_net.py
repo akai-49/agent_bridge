@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import signal
 import stat
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -13,7 +15,7 @@ from unittest.mock import MagicMock, patch
 from relay.relay import make_server
 import server.bridge as bridge
 from server.responder import Cfg, handle as responder_handle, main as responder_main
-from server.wire import parse_token, sign, verify
+from server.wire import make_token, parse_token, sign, verify
 
 
 class FakeCompletedProcess:
@@ -250,7 +252,7 @@ class TestBridgeNet(unittest.TestCase):
         self.assertTrue(net_b_path.is_file())
 
         kill_mock = MagicMock()
-        with patch("os.kill", kill_mock):
+        with patch("os.kill", kill_mock), patch.object(bridge, "is_responder_alive", return_value=True):
             res = bridge.bridge_net_revoke()
             self.assertIn("revoked", res.lower())
             kill_mock.assert_called_with(99999, signal.SIGTERM)
@@ -372,6 +374,52 @@ class TestBridgeNet(unittest.TestCase):
             ids[name] = parse_token(bridge.bridge_invite(self.relay_url))["invite_id"]
         os.environ["BRIDGE_PATH"] = str(self.base_dir / "p1")
         self.assertEqual(bridge.jread(bridge.get_net_path(), {})["invite_id"], ids["p1"])
+
+    def _sleeper(self, *argv):
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *argv])
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        return p
+
+    def test_dead_responder_is_not_alive(self):
+        pid = bridge.spawn_responder("/nonexistent.json")
+        time.sleep(1.5)
+        self.assertFalse(bridge.is_responder_alive(pid))
+
+    def test_revoke_never_signals_a_reused_pid(self):
+        other = self._sleeper()
+        bridge.bridge_invite(self.relay_url)
+        net = bridge.jread(bridge.get_net_path(), {})
+        bridge.secure_jwrite(bridge.get_net_path(), {**net, "responder_pid": other.pid})
+        bridge.bridge_net_revoke()
+        time.sleep(0.3)
+        self.assertIsNone(other.poll())
+
+    def test_repairing_same_folder_stops_old_responder(self):
+        old = self._sleeper("responder.py")
+        bridge.bridge_invite(self.relay_url)
+        net = bridge.jread(bridge.get_net_path(), {})
+        bridge.secure_jwrite(bridge.get_net_path(), {**net, "responder_pid": old.pid})
+        bridge.bridge_invite(self.relay_url)
+        self.assertIsNotNone(old.wait(timeout=3))
+
+    def test_repairing_is_quick_when_old_relay_is_gone(self):
+        bridge.bridge_invite(self.relay_url)
+        net = bridge.jread(bridge.get_net_path(), {})
+        bridge.secure_jwrite(bridge.get_net_path(),
+                             {**net, "relay_url": "http://127.0.0.1:1", "session_a": "x"})
+        start = time.time()
+        bridge.bridge_invite(self.relay_url)
+        self.assertLess(time.time() - start, 8)
+
+    def test_failed_or_self_join_keeps_existing_pairing(self):
+        token = bridge.bridge_invite(self.relay_url)
+        before = bridge.get_net_path().read_text()
+        bad = make_token(self.relay_url, "nope", "nope", "nope")
+        for t in (bad, token):
+            with self.assertRaises(bridge.BridgeError):
+                bridge.bridge_join(t, self.relay_url)
+        self.assertEqual(bridge.get_net_path().read_text(), before)
 
 
 if __name__ == "__main__":
