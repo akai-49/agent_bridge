@@ -1,0 +1,7 @@
+[
+  {
+    "name": "team-messages",
+    "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/server/team.py\" watch",
+    "description": "Team messages"
+  }
+]

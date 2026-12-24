@@ -1,5 +1,13 @@
 {
   "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          { "type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/server/team.py", "session-start"], "timeout": 15 }
+        ]
+      }
+    ],
     "UserPromptSubmit": [
       {
         "hooks": [
