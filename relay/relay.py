@@ -23,6 +23,7 @@ import urllib.parse
 JOIN_FAILED_BODY = b'{"error": "invalid_or_expired_invite"}\n'
 
 INVITE_TTL_SECONDS = 15 * 60.0  # 15 minutes
+QUESTION_TTL_SECONDS = 130.0
 MAX_BODY_BYTES = 256 * 1024
 MAX_SEALED_Q_BYTES = 8192  # clients seal (encrypt) questions; 4096-byte plaintext limit is enforced client-side
 PURGE_INTERVAL_SECONDS = 60.0
@@ -141,7 +142,7 @@ class RelayServer(ThreadingHTTPServer):
         self.relay_key = relay_key if relay_key is not None else os.environ.get("RELAY_KEY")
         self.conditions: dict[int, threading.Condition] = {}
         self.conditions_lock = threading.Lock()
-        self.trust_proxy = os.environ.get("RELAY_TRUST_PROXY") == "1"
+        self.trust_proxy = max(0, _env_int("RELAY_TRUST_PROXY", 0))
         self.invites_per_ip_hour = _env_int("RELAY_INVITES_PER_IP_HOUR", 10)
         self.join_fails_per_ip_hour = _env_int("RELAY_JOIN_FAILS_PER_IP_HOUR", 30)
         self.max_pending_invites = _env_int("RELAY_MAX_PENDING_INVITES", 1000)
@@ -153,6 +154,7 @@ class RelayServer(ThreadingHTTPServer):
         self._hits: dict[tuple[str, str], list[float]] = {}
         self._hits_lock = threading.Lock()
         self._last_purge = 0.0
+        self._client_ip_logged = False
         self.shutting_down = False
 
     def get_condition(self, session_id: int) -> threading.Condition:
@@ -213,6 +215,7 @@ class RelayHandler(BaseHTTPRequestHandler):
     """HTTP Request Handler for relay pairing endpoints."""
 
     server: RelayServer
+    timeout = 30
 
     def log_message(self, format: str, *args: Any) -> None:
         """Suppress default stderr logging."""
@@ -265,11 +268,19 @@ class RelayHandler(BaseHTTPRequestHandler):
             self.send_json_response(413, {"error": "payload_too_large"})
 
     def client_ip(self) -> str:
-        if self.server.trust_proxy:
-            xff = self.headers.get("X-Forwarded-For") or ""
-            parts = [p.strip() for p in xff.split(",") if p.strip()]
-            if parts:
-                return parts[-1]  # rightmost = added by our own proxy; leftmost is client-controlled
+        xff = self.headers.get("X-Forwarded-For") or ""
+        parts = [p.strip() for p in xff.split(",") if p.strip()]
+        if not self.server._client_ip_logged:
+            with self.server._hits_lock:
+                if not self.server._client_ip_logged:
+                    self.server._client_ip_logged = True
+                    print(
+                        f"Client IP: RELAY_TRUST_PROXY={int(self.server.trust_proxy)}, X-Forwarded-For entries={len(parts)}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+        if self.server.trust_proxy > 0 and parts:
+            return parts[-min(int(self.server.trust_proxy), len(parts))]
         return self.client_address[0]
 
     def _do_post(self) -> None:
@@ -425,8 +436,8 @@ class RelayHandler(BaseHTTPRequestHandler):
                     return
 
                 inflight_row = conn.execute(
-                    "SELECT COUNT(*) as count FROM questions WHERE session_id = ? AND asker = ? AND answered_at IS NULL",
-                    (session["id"], role),
+                    "SELECT COUNT(*) as count FROM questions WHERE session_id = ? AND asker = ? AND answered_at IS NULL AND created_at >= ?",
+                    (session["id"], role, now - QUESTION_TTL_SECONDS),
                 ).fetchone()
                 if inflight_row and inflight_row["count"] > 0:
                     self.send_json_response(409, {"error": "question_in_flight"})
@@ -493,8 +504,8 @@ class RelayHandler(BaseHTTPRequestHandler):
                         return
 
                     q_row = conn.execute(
-                        "SELECT qid, asker, q, q_sig FROM questions WHERE session_id = ? AND asker != ? AND answered_at IS NULL ORDER BY created_at ASC LIMIT 1",
-                        (session["id"], role),
+                        "SELECT qid, asker, q, q_sig FROM questions WHERE session_id = ? AND asker != ? AND answered_at IS NULL AND created_at >= ? ORDER BY created_at ASC LIMIT 1",
+                        (session["id"], role, now - QUESTION_TTL_SECONDS),
                     ).fetchone()
 
                     if q_row:

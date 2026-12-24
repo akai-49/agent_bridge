@@ -13,7 +13,7 @@ services:
       - key: RELAY_DB
         value: /tmp/relay.db
       - key: RELAY_TRUST_PROXY
-        value: "1"
+        value: "2"
       - key: RELAY_OPEN
         value: "1"
       - key: PYTHON_VERSION

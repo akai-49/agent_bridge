@@ -425,3 +425,73 @@ class TestRelayQueue(unittest.TestCase):
             "POST", "/ask", body=b'{"q": "hi", "sig": "s"}', headers={"Authorization": "Bearer bogus_token"}
         )
         self.assertEqual(status, 401)
+
+    def test_unanswered_question_expires(self):
+        session_a, session_b = self._pair()
+
+        ask_payload_1 = json.dumps({"q": "first question", "sig": "sig1"}).encode("utf-8")
+        status, _, body = self._request(
+            "POST", "/ask", body=ask_payload_1, headers={"Authorization": f"Bearer {session_a}"}
+        )
+        self.assertEqual(status, 200)
+        qid_1 = json.loads(body.decode("utf-8"))["qid"]
+
+        # At +129 s: still in-flight (409) and visible to /poll (200)
+        self.current_time += 129.0
+        ask_payload_2 = json.dumps({"q": "second question", "sig": "sig2"}).encode("utf-8")
+        status, _, _ = self._request(
+            "POST", "/ask", body=ask_payload_2, headers={"Authorization": f"Bearer {session_a}"}
+        )
+        self.assertEqual(status, 409)
+
+        status, _, body = self._request(
+            "GET", "/poll", headers={"Authorization": f"Bearer {session_b}"}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body.decode("utf-8"))["qid"], qid_1)
+
+        # At +131 s: expired -> /poll gives 204 and A can ask a new question
+        self.current_time += 2.0
+        status, _, _ = self._request(
+            "GET", "/poll", headers={"Authorization": f"Bearer {session_b}"}
+        )
+        self.assertEqual(status, 204)
+
+        status, _, body = self._request(
+            "POST", "/ask", body=ask_payload_2, headers={"Authorization": f"Bearer {session_a}"}
+        )
+        self.assertEqual(status, 200)
+        qid_2 = json.loads(body.decode("utf-8"))["qid"]
+        self.assertNotEqual(qid_2, qid_1)
+
+    def test_late_answer_is_accepted(self):
+        session_a, session_b = self._pair()
+
+        ask_payload = json.dumps({"q": "slow question", "sig": "sig_q"}).encode("utf-8")
+        status, _, body = self._request(
+            "POST", "/ask", body=ask_payload, headers={"Authorization": f"Bearer {session_a}"}
+        )
+        self.assertEqual(status, 200)
+        qid = json.loads(body.decode("utf-8"))["qid"]
+
+        status, _, body = self._request(
+            "GET", "/poll", headers={"Authorization": f"Bearer {session_b}"}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body.decode("utf-8"))["qid"], qid)
+
+        self.current_time += 140.0
+
+        ans_payload = json.dumps({"qid": qid, "a": "late answer", "sig": "sig_a"}).encode("utf-8")
+        status, _, _ = self._request(
+            "POST", "/answer", body=ans_payload, headers={"Authorization": f"Bearer {session_b}"}
+        )
+        self.assertEqual(status, 200)
+
+        status, _, body = self._request(
+            "GET", f"/result/{qid}", headers={"Authorization": f"Bearer {session_a}"}
+        )
+        self.assertEqual(status, 200)
+        res_data = json.loads(body.decode("utf-8"))
+        self.assertEqual(res_data["a"], "late answer")
+        self.assertEqual(res_data["sig"], "sig_a")
