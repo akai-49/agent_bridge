@@ -90,6 +90,8 @@ def secure_jwrite(p: Path, data: dict) -> None:
         fd = os.open(tmp, flags, 0o600)
         with open(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=1)
+            f.flush()
+            os.fsync(f.fileno())  # a power cut must not lose a team's only keys
         os.chmod(tmp, 0o600)
         replace(tmp, p)
     except BaseException:

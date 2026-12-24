@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import subprocess
 import sys
 import time
 from typing import Any, Callable
@@ -388,17 +389,35 @@ def _process_messages(state: dict, channel_id: str, channel_slug: str, msgs: lis
 
 
 def flush_outbox(state: dict, bot: Any) -> discord_api.DiscordError | None:
-    """Send queued outbox messages in order, saving after each, or return the first DiscordError."""
+    """Send queued messages in order, saving after each; return the first DiscordError.
+
+    A channel that refuses a message keeps its queue but does not hold up the other channels.
+    """
     outbox = state.get("outbox", [])
-    while outbox:
-        ch_id, msg_text = outbox[0]
+    first_error: discord_api.DiscordError | None = None
+    refused: set[str] = set()
+    i = 0
+    while i < len(outbox):
+        ch_id, msg_text = outbox[i]
+        if ch_id in refused:
+            i += 1
+            continue
         try:
             bot.post(ch_id, msg_text)
         except discord_api.DiscordError as e:
-            return e
-        outbox.pop(0)
+            first_error = first_error or e
+            if not _is_refusal(e):
+                return first_error
+            refused.add(ch_id)
+            continue
+        outbox.pop(i)
         save(state)
-    return None
+    return first_error
+
+
+def _is_refusal(e: discord_api.DiscordError) -> bool:
+    """True if Discord said no to this message; False if trying again later can help."""
+    return 400 <= e.status < 500 and e.status not in (401, 408, 429)
 
 
 def sync(state: dict, timeout: float = 20.0) -> None:
@@ -448,6 +467,7 @@ def sync(state: dict, timeout: float = 20.0) -> None:
         _process_messages(state, role_ch, my_role_slug, role_msgs)
         if role_msgs:
             cursors[role_ch] = role_msgs[-1]["id"]
+        state["inbox"].sort(key=lambda m: int(m["id"]))  # time order across both channels
 
     state["synced_at"] = int(time.time())
     save(state)
@@ -581,10 +601,12 @@ def t_team_join(code: str, confirm_team: str | None = None) -> str:
             state["token"] = parsed["t"]
             state["me"] = {"id": parsed["b"], "name": parsed["n"], "role": parsed["r"]}
             state["personal"] = parsed["p"]
-            state.setdefault("channels", {}).update(parsed["c"])
-            keys = state.setdefault("keys", {})
-            for ch_name, code_keys in parsed["k"].items():
-                keys[ch_name] = _merge_key_lists(keys.get(ch_name, []), code_keys)
+            state["channels"] = dict(parsed["c"])  # the role may have changed
+            old_keys = state.get("keys", {})
+            state["keys"] = {
+                ch_name: _merge_key_lists(old_keys.get(ch_name, []), code_keys)
+                for ch_name, code_keys in parsed["k"].items()
+            }
         save(state)
         try:
             sync(state)
@@ -701,13 +723,21 @@ def t_team_send(to: str, message: str) -> str:
         ch_slug, ch_id, wire_to, target_desc, audience_note = _resolve_target(state, to)
         key = state["keys"][ch_slug][0]
         sealed = pack(key, ch_id, state["me"]["id"], {"k": "msg", "to": wire_to, "text": message})
-        state.setdefault("outbox", []).append([ch_id, sealed])
+        entry = [ch_id, sealed]
+        state.setdefault("outbox", []).append(entry)
         save(state)
 
         bot = discord_api.Bot(state["token"])
         bot.deadline = time.monotonic() + 20.0
         err = flush_outbox(state, bot)
-        if err is not None:
+        if err is not None and entry in state["outbox"]:
+            if _is_refusal(err):
+                state["outbox"].remove(entry)
+                save(state)
+                raise store.BridgeError(
+                    f"Discord did not accept the message to {target_desc}. It was not sent. "
+                    "Ask the manager to check that the channel still exists and your bot can use it."
+                )
             return (
                 f"Could not reach Discord. The message to {target_desc} "
                 "is saved and will be sent automatically."
@@ -757,8 +787,8 @@ def t_team_inbox() -> str:
             sync(state)
         except AccessLost:
             raise
-        except discord_api.DiscordError:
-            offline = True
+        except discord_api.DiscordError as e:
+            offline = not _is_refusal(e)
 
         inbox = state.get("inbox", [])
         skipped = state.get("skipped", 0)
@@ -792,6 +822,17 @@ def t_team_inbox() -> str:
     if remaining > 0:
         parts.append(f"{remaining} more unread messages. Call team_inbox again.")
     return "\n\n".join(parts)
+
+
+def _ancestors() -> tuple[int, str]:
+    """Return our parent and its parent. Claude Code may put a shell in between that outlives it."""
+    # ponytail: POSIX only; on Windows we rely on Claude Code ending its monitors.
+    parent = os.getppid()
+    try:
+        res = subprocess.run(["ps", "-o", "ppid=", "-p", str(parent)], capture_output=True, text=True, timeout=5)
+        return parent, res.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return parent, ""
 
 
 def _is_sdk_entrypoint() -> bool:
@@ -868,8 +909,8 @@ def session_start() -> None:
             except AccessLost as e:
                 _session_notice(f"[agent-bridge] {e}")
                 return
-            except discord_api.DiscordError:
-                offline = True
+            except discord_api.DiscordError as e:
+                offline = not _is_refusal(e)
             notices = take_notice(state)
             if notices:
                 save(state)
@@ -928,10 +969,10 @@ def watch(sleep: Callable[[float], None] = time.sleep) -> None:
     """Background monitor loop: poll Discord every 15s and print one flushed line per notice."""
     if _is_sdk_entrypoint():
         return
-    start_ppid = os.getppid() if not store.WINDOWS else None
+    started_by = None if store.WINDOWS else _ancestors()
     while True:
         sleep(_WATCH_INTERVAL)
-        if start_ppid is not None and os.getppid() != start_ppid:
+        if started_by is not None and _ancestors() != started_by:
             return
         if not team_path().exists():
             continue
@@ -944,7 +985,12 @@ def watch(sleep: Callable[[float], None] = time.sleep) -> None:
                     continue
                 team_name = state["team"]
                 if time.time() - state.get("synced_at", 0) >= _WATCH_FRESH_SECONDS:
-                    sync(state, timeout=_WATCH_SYNC_TIMEOUT)
+                    try:
+                        sync(state, timeout=_WATCH_SYNC_TIMEOUT)
+                    except discord_api.DiscordError:
+                        state["tried_at"] = int(time.time())  # spares the next prompt the same wait
+                        save(state)
+                        raise
                 notices = take_notice(state)
                 if notices:
                     save(state)

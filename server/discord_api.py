@@ -7,6 +7,7 @@ from __future__ import annotations
 import http.client
 import json
 import secrets
+import ssl
 import time
 from typing import Any, Callable
 import urllib.error
@@ -252,7 +253,13 @@ class Bot:
                 TimeoutError,
                 OSError,
                 http.client.HTTPException,
-            ):
+            ) as e:
+                if isinstance(getattr(e, "reason", e), ssl.SSLCertVerificationError):
+                    raise DiscordError(
+                        0,
+                        "Python on this computer cannot check secure connections. On a Mac with Python from "
+                        "python.org, open Applications > Python and run Install Certificates.command.",
+                    ) from None
                 if self.deadline is not None and time.monotonic() >= self.deadline - _DEADLINE_TOLERANCE:
                     raise DiscordError(0, "Discord took too long to answer.") from None
                 raise DiscordError(0, "Could not reach Discord. Check the internet connection.") from None
