@@ -396,6 +396,42 @@ class TestDeploy(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_invite_429_distinguishes_host_from_relay(self):
+        """Distinguish relay rate_limited JSON 429 from host-level 429 (e.g. Render)."""
+        next_body = [b'{"error": "rate_limited"}']
+
+        class RateLimitHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def do_POST(self):
+                body = next_body[0]
+                self.send_response(429)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = HTTPServer(("127.0.0.1", 0), RateLimitHandler)
+        port = srv.server_address[1]
+        relay_url = f"http://127.0.0.1:{port}"
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            with self.assertRaises(BridgeError) as cm_relay:
+                bridge.bridge_invite(relay_url)
+            self.assertEqual(
+                str(cm_relay.exception),
+                "Relay invite rate limit reached for your network. Try again later.",
+            )
+
+            next_body[0] = b"Too Many Requests"
+            with self.assertRaises(BridgeError) as cm_host:
+                bridge.bridge_invite(relay_url)
+            self.assertIn("asleep or throttled by its host", str(cm_host.exception))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

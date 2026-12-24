@@ -421,6 +421,18 @@ class TestBridgeNet(unittest.TestCase):
                 bridge.bridge_join(t, self.relay_url)
         self.assertEqual(bridge.get_net_path().read_text(), before)
 
+    def test_relay_url_must_be_https_except_loopback(self):
+        for ok in ("https://r.example/", "http://127.0.0.1:8080", "http://localhost:8080", "http://[::1]:8080"):
+            self.assertEqual(bridge.check_relay_url(ok), ok.rstrip("/"))
+        for bad in ("http://r.example", "http://localhost.evil.com", "ftp://r.example", "r.example", ""):
+            with self.assertRaises(bridge.BridgeError):
+                bridge.check_relay_url(bad)
+
+    def test_invite_uses_env_relay_when_omitted(self):
+        with patch.dict(os.environ, {"BRIDGE_RELAY_URL": self.relay_url}):
+            self.assertEqual(parse_token(bridge.bridge_invite())["relay_url"], self.relay_url)
+        self.assertEqual(bridge.TOOLS["bridge_invite"][3], [])
+
 
 if __name__ == "__main__":
     unittest.main()

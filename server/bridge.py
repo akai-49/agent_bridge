@@ -30,6 +30,7 @@ SESSION_REJECTED_MSG = (
     "The relay no longer accepts this session (revoked, expired, "
     "or the relay restarted and lost its data). Run a fresh bridge_invite and join again."
 )
+DEFAULT_RELAY = "https://agent-bridge-htg7.onrender.com"
 
 HOME = Path(os.environ.get("BRIDGE_HOME") or Path.home() / ".claude-bridge")
 PEERS, GRANTS, INBOX = HOME / "peers.json", HOME / "grants.json", HOME / "inbox"
@@ -339,11 +340,30 @@ def t_inbox(clear=True):
     return msgs
 
 
-def t_bridge_invite(relay_url):
-    if not relay_url or not isinstance(relay_url, str):
+def check_relay_url(url: str) -> str:
+    """Validate relay URL (https:// required except loopback) and strip trailing slash."""
+    if not url or not isinstance(url, str):
         raise BridgeError("relay_url must be a non-empty string")
+    clean = url.strip().rstrip("/")
+    if not clean:
+        raise BridgeError("relay_url must be a non-empty string")
+    parts = urllib.parse.urlsplit(clean)
+    if not parts.hostname:
+        raise BridgeError(f"Invalid relay URL: '{url}'")
+    if parts.scheme == "https":
+        return clean
+    if parts.scheme == "http" and parts.hostname in {"127.0.0.1", "localhost", "::1"}:
+        return clean
+    raise BridgeError(
+        f"Relay URL must use https:// (except localhost, 127.0.0.1, or ::1): '{url}'"
+    )
 
-    clean_relay = relay_url.strip().rstrip("/")
+
+def t_bridge_invite(relay_url=None):
+    if relay_url is None:
+        relay_url = os.environ.get("BRIDGE_RELAY_URL") or DEFAULT_RELAY
+
+    clean_relay = check_relay_url(relay_url)
     invite_url = f"{clean_relay}/invite"
     headers = {"Content-Type": "application/json"}
     relay_key = os.environ.get("BRIDGE_RELAY_KEY")
@@ -368,14 +388,23 @@ def t_bridge_invite(relay_url):
                 "Relay requires a relay key: set BRIDGE_RELAY_KEY in the environment you start claude from."
             ) from e
         if code == 429:
-            raise BridgeError("Relay invite rate limit reached for your network. Try again later.") from e
+            try:
+                err_data = json.loads(body)
+            except Exception:
+                err_data = None
+            if isinstance(err_data, dict) and err_data.get("error") == "rate_limited":
+                raise BridgeError("Relay invite rate limit reached for your network. Try again later.") from e
+            raise BridgeError(
+                f"Relay at {clean_relay} returned 429 (it may be asleep or throttled by its host). "
+                "Try again or pass another relay_url."
+            ) from e
         if code == 503:
             raise BridgeError("Relay is full right now. Try again later or use another relay.") from e
         raise BridgeError(f"Relay returned HTTP {code}: {body}") from e
     except BridgeError:
         raise
     except Exception as e:
-        raise BridgeError(f"Failed to connect to relay at '{relay_url}': {e}") from e
+        raise BridgeError(f"Failed to connect to relay at '{clean_relay}': {e}") from e
 
     invite_id = data.get("invite_id")
     join_secret = data.get("join_secret")
@@ -415,8 +444,8 @@ def t_bridge_join(token, confirm_relay):
     except Exception as e:
         raise BridgeError(f"Invalid token: {e}") from e
 
+    token_relay = check_relay_url(parsed["relay_url"])
     clean_confirm = confirm_relay.strip().rstrip("/")
-    token_relay = parsed["relay_url"].strip().rstrip("/")
     if confirm_relay != parsed["relay_url"] and clean_confirm != token_relay:
         raise BridgeError(
             f"Relay confirmation failed: '{confirm_relay}' does not match token's relay '{parsed['relay_url']}'"
@@ -937,9 +966,9 @@ TOOLS = {
                      {"type": "object", "properties": {"clear": {"type": "boolean"}}}, []),
     "bridge_invite": (
         t_bridge_invite,
-        "Create a pairing token to invite another machine's Claude agent to answer questions via relay.",
-        S(relay_url="HTTPS URL of the relay server (e.g. https://relay.example.com)"),
-        ["relay_url"],
+        f"Create a pairing token to invite another machine's Claude agent to answer questions via relay. Relay URL is optional (defaults to BRIDGE_RELAY_URL or {DEFAULT_RELAY}).",
+        S(relay_url=f"Optional HTTPS URL of the relay server (defaults to BRIDGE_RELAY_URL or {DEFAULT_RELAY})"),
+        [],
     ),
     "bridge_join": (
         t_bridge_join,
@@ -990,7 +1019,7 @@ def handle(req):
     if m == "initialize":
         reply(id_, {"protocolVersion": p.get("protocolVersion", "2025-03-26"),
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "agent-bridge", "version": "0.2.0"}})
+                    "serverInfo": {"name": "agent-bridge", "version": "0.3.0"}})
     elif m == "tools/list":
         reply(id_, {"tools": [{"name": n, "description": d,
                                "inputSchema": {**s, "required": r}} for n, (_, d, s, r) in TOOLS.items()]})
