@@ -195,3 +195,11 @@ self.assertEqual(self.invite({"X-Forwarded-For": "3.3.3.3"})[0], 200)  # fewer e
 
 - `.claude` folders stay readable and writable through local grants. Blocking them would also stop sharing skills and commands.
 - Pairings are still lost when the free relay sleeps or restarts. Avoiding that needs paid storage.
+
+## Changes after the final review
+
+- The redaction patterns in Task 1 were refined; `server/responder.py` is the current version. An empty quoted value no longer exposes the next secret, and more names and values are covered.
+- `redact()` never hid `-----BEGIN PRIVATE KEY-----` blocks, and two older patterns could hang on very long input. Both are fixed.
+- The relay now reads every `X-Forwarded-For` line, not only the first.
+- `*.tfvars*` is blocked, not only `*.tfvars`.
+- The `Client IP:` line goes to stderr.
