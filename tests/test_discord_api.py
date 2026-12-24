@@ -257,6 +257,21 @@ class TestDiscordApiFake(unittest.TestCase):
             self.mem.me()
         self.assertEqual(reset_ctx.exception.status, 401)
 
+    def test_disallow_removes_overwrite_and_404_is_done(self) -> None:
+        self.mgr.disallow(self.channel_id, self.mem_id)
+        with self.assertRaises(DiscordError) as ctx:
+            self.mem.fetch_after(self.channel_id, "0", time.monotonic() + 5.0)
+        self.assertEqual(ctx.exception.status, 403)
+
+        # Calling disallow again or on unknown channel (404) counts as done
+        self.mgr.disallow(self.channel_id, self.mem_id)
+        self.mgr.disallow("999999999999999999", self.mem_id)
+
+        # Missing Manage Roles returns 403
+        with self.assertRaises(DiscordError) as ctx403:
+            self.mem.disallow(self.channel_id, self.mgr_id)
+        self.assertEqual(ctx403.exception.status, 403)
+
 
 class TestDiscordApiUnit(unittest.TestCase):
     """Non-socket unit tests verifying discord_api logic in any environment."""
@@ -526,6 +541,78 @@ class TestDiscordApiUnit(unittest.TestCase):
             with self.assertRaises(DiscordError) as ctx:
                 bot.fetch_after("c1", "0", time.monotonic() + 10.0)
         self.assertEqual(ctx.exception.status, 500)
+
+    def test_disallow_unit_404_and_403(self) -> None:
+        bot = Bot("t")
+        seen: list[tuple[str, str]] = []
+
+        def fake_ok(req, timeout=0, backoffs=(), sleep_fn=time.sleep):
+            seen.append((req.get_method(), req.full_url))
+            return _FakeHTTPResponse(b"", status=204)
+
+        with patch("server.discord_api.relay_urlopen", side_effect=fake_ok):
+            self.assertIsNone(bot.disallow("55", "33"))
+        self.assertEqual(seen, [("DELETE", f"{discord_api.API}/channels/55/permissions/33")])
+
+        with patch("server.discord_api.relay_urlopen", side_effect=_http_error(404)):
+            self.assertIsNone(bot.disallow("55", "33"))
+
+        with patch("server.discord_api.relay_urlopen", side_effect=_http_error(403)):
+            with self.assertRaises(DiscordError) as ctx:
+                bot.disallow("55", "33")
+        self.assertEqual(ctx.exception.status, 403)
+
+    def test_deadline_tolerance_005s(self) -> None:
+        bot = Bot("t")
+        now = [100.0]
+
+        # Network/timeout failure within 0.05s of deadline -> "Discord took too long to answer."
+        bot.deadline = 100.04
+        with patch("server.discord_api.time.monotonic", side_effect=lambda: now[0]), \
+             patch("server.discord_api.relay_urlopen", side_effect=TimeoutError("timed out")):
+            with self.assertRaises(DiscordError) as ctx:
+                bot.me()
+        self.assertEqual(ctx.exception.status, 0)
+        self.assertEqual(str(ctx.exception), "Discord took too long to answer.")
+
+        # Network failure more than 0.05s before deadline -> "Could not reach Discord..."
+        bot.deadline = 100.20
+        with patch("server.discord_api.time.monotonic", side_effect=lambda: now[0]), \
+             patch("server.discord_api.relay_urlopen", side_effect=urllib.error.URLError("down")):
+            with self.assertRaises(DiscordError) as ctx2:
+                bot.me()
+        self.assertEqual(ctx2.exception.status, 0)
+        self.assertEqual(str(ctx2.exception), "Could not reach Discord. Check the internet connection.")
+
+        # 429 whose retry_after lands within 0.05s of deadline -> "Discord took too long to answer."
+        bot.deadline = 100.53
+        with patch("server.discord_api.time.monotonic", side_effect=lambda: now[0]), \
+             patch("server.discord_api.relay_urlopen", side_effect=_http_error(429, b'{"retry_after": 0.5}')), \
+             patch("server.discord_api.time.sleep") as slp:
+            with self.assertRaises(DiscordError) as ctx429:
+                bot.me()
+        self.assertEqual(ctx429.exception.status, 0)
+        self.assertEqual(str(ctx429.exception), "Discord took too long to answer.")
+        slp.assert_not_called()
+
+        # fetch_after failure with empty results within 0.05s of deadline -> returns ([], False)
+        bot.deadline = None
+        tick = [100.0]
+
+        def fake_monotonic() -> float:
+            val = tick[0]
+            tick[0] += 0.01
+            return val
+
+        def fail_timeout(req, timeout=0, backoffs=(), sleep_fn=time.sleep):
+            tick[0] = 100.97  # within 0.05s of 101.0 deadline
+            raise TimeoutError("timed out")
+
+        with patch("server.discord_api.time.monotonic", side_effect=fake_monotonic), \
+             patch("server.discord_api.relay_urlopen", side_effect=fail_timeout):
+            msgs, complete = bot.fetch_after("c1", "0", 101.0)
+        self.assertEqual(msgs, [])
+        self.assertFalse(complete)
 
 
 if __name__ == "__main__":

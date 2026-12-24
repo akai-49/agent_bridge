@@ -30,6 +30,7 @@ _VIEW_CHANNEL = 1 << 10
 _ADMINISTRATOR = 1 << 3
 _MESSAGE_CONTENT_FLAGS = (1 << 18) | (1 << 19)
 _RETRY_BACKOFFS: tuple[float, ...] = (0.5, 1.0)
+_DEADLINE_TOLERANCE = 0.05  # Windows monotonic clock ticks every ~16 ms
 _FILE_HOSTS = frozenset({"cdn.discordapp.com", "media.discordapp.net"})
 
 _PERMISSION_NAMES: tuple[tuple[int, str], ...] = (
@@ -167,7 +168,7 @@ class Bot:
         backoffs = tuple(b for b in _RETRY_BACKOFFS if b + 0.25 < remaining)
 
         def _sleep(delay: float) -> None:
-            if time.monotonic() + delay >= eff:
+            if time.monotonic() + delay >= eff - _DEADLINE_TOLERANCE:
                 raise DiscordError(0, "Discord took too long to answer.")
             time.sleep(delay)
 
@@ -239,7 +240,7 @@ class Bot:
                         ) from None
                     if self.deadline is not None:
                         remaining = self.deadline - time.monotonic()
-                        if remaining <= 0 or retry_after >= remaining:
+                        if remaining <= _DEADLINE_TOLERANCE or retry_after >= remaining - _DEADLINE_TOLERANCE:
                             raise DiscordError(0, "Discord took too long to answer.") from None
                     time.sleep(retry_after)
                     attempt_429 += 1
@@ -252,7 +253,7 @@ class Bot:
                 OSError,
                 http.client.HTTPException,
             ):
-                if self.deadline is not None and time.monotonic() >= self.deadline:
+                if self.deadline is not None and time.monotonic() >= self.deadline - _DEADLINE_TOLERANCE:
                     raise DiscordError(0, "Discord took too long to answer.") from None
                 raise DiscordError(0, "Could not reach Discord. Check the internet connection.") from None
 
@@ -330,6 +331,15 @@ class Bot:
             f"/channels/{channel}/permissions/{bot_id}",
             body={"type": 1, "allow": str(MEMBER_PERMS), "deny": "0"},
         )
+
+    def disallow(self, channel: str, bot_id: str) -> None:
+        """Remove bot_id's permission overwrite from a channel; 404 counts as done."""
+        try:
+            self.request("DELETE", f"/channels/{channel}/permissions/{bot_id}")
+        except DiscordError as e:
+            if e.status == 404:
+                return
+            raise
 
     def kick(self, guild: str, bot_id: str) -> None:
         """Remove bot_id from guild; 404 counts as already removed."""
@@ -436,7 +446,7 @@ class Bot:
                 except DiscordError as e:
                     if results and (e.status in (0, 429) or e.status >= 500):
                         return results, False
-                    if e.status == 0 and time.monotonic() >= eff_deadline:
+                    if e.status == 0 and time.monotonic() >= eff_deadline - _DEADLINE_TOLERANCE:
                         return results, False
                     raise
 
@@ -473,7 +483,7 @@ class Bot:
                     return results, True
 
                 cursor = str(page[-1]["id"])
-                if time.monotonic() >= eff_deadline:
+                if time.monotonic() >= eff_deadline - _DEADLINE_TOLERANCE:
                     return results, False
         finally:
             self.deadline = prev_deadline
