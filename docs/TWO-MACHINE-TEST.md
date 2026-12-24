@@ -34,7 +34,7 @@ claude
 (`bridge_invite`, `bridge_join`, `bridge_serve`, `bridge_ask`, `bridge_status`, `bridge_net_revoke`, `bridge_grep`, plus the local ones).
 Claude will ask permission the first time it uses a tool; approve it.
 
-Update later: `claude plugin marketplace update agent-bridge`, then `claude plugin update agent-bridge@agent-bridge`, then restart Claude. Pairings from `0.2.0` must be redone after updating to `0.3.0`.
+Update later: `claude plugin marketplace update agent-bridge`, then `claude plugin update agent-bridge@agent-bridge`, then restart Claude. Updating from `0.3.0` needs no new pairing; pairings from `0.2.0` must be redone after updating.
 Remove: `claude plugin uninstall agent-bridge`.
 The relay script is installed with the plugin at `~/.claude/plugins/marketplaces/agent-bridge/relay/relay.py`, so the relay machine needs no clone.
 
@@ -94,7 +94,7 @@ Run one shared relay for many developers without handing everyone a key.
 | Env var | Default | Meaning |
 |---|---|---|
 | `RELAY_OPEN=1` (or `--open`) | off | Allow a public bind with no `RELAY_KEY`. If `RELAY_KEY` is also set, `/invite` still requires it. |
-| `RELAY_TRUST_PROXY=1` | off | Rate-limit by the rightmost `X-Forwarded-For` entry (set this behind Render/nginx; never otherwise). |
+| `RELAY_TRUST_PROXY` | unset (`0`) | Number of proxies in front of the relay; rate-limits by that entry from the right of `X-Forwarded-For` (`2` on Render, `1` behind a single nginx, unset otherwise). |
 | `RELAY_INVITES_PER_IP_HOUR` | 10 | Invites per client IP per hour (429 beyond). |
 | `RELAY_JOIN_FAILS_PER_IP_HOUR` | 30 | Failed joins per IP per hour (429). |
 | `RELAY_MAX_PENDING_INVITES` / `RELAY_MAX_SESSIONS` | 1000 / 500 | Global caps (503 `relay_full`). |
@@ -103,7 +103,7 @@ Run one shared relay for many developers without handing everyone a key.
 
 - Questions and answers are **end-to-end encrypted** (HMAC-SHA256 CTR + encrypt-then-MAC, key only inside the invite token). The operator sees ciphertext, plus metadata: IPs, timing, sizes.
 - Expired invites/sessions are purged automatically; request bodies over 256 KB are rejected.
-- **Compatibility:** `0.3.0` and `0.2.0` can talk to each other; `0.1.x` cannot talk to either. Clients only need `BRIDGE_RELAY_KEY` if the relay sets `RELAY_KEY`.
+- **Compatibility:** `0.3.1`, `0.3.0`, and `0.2.0` can talk to each other; `0.1.x` cannot talk to any of them. Clients only need `BRIDGE_RELAY_KEY` if the relay sets `RELAY_KEY`.
 
 ## 3. The test
 1. **A** (in Claude): *"Create a bridge invite and show me the token."* (Or specify a relay: *"Create a bridge invite using relay https://YOUR-URL and show me the token."*)
@@ -138,7 +138,7 @@ By default, Machine A asks and Machine B answers. To enable bi-directional Q&A s
 3. Check audit log on A: `tail ~/.claude-bridge/audit.jsonl` records B's question and A's answer.
 
 > **Important notes:**
-> - `0.3.0` and `0.2.0` can talk to each other; `0.1.x` cannot talk to either. Pairings from `0.2.0` must be redone after updating.
+> - `0.3.1`, `0.3.0`, and `0.2.0` can talk to each other; `0.1.x` cannot talk to any of them. Updating from `0.3.0` needs no new pairing; pairings from `0.2.0` must be redone after updating.
 > - Re-pairing in the same folder ends that folder's previous session and stops its responder; different folders keep separate pairings.
 
 ## 4. Negative tests (all should be refused or safe)
@@ -175,4 +175,5 @@ By default, Machine A asks and Machine B answers. To enable bi-directional Q&A s
 
 ## Known limits
 - Q&A payloads are end-to-end encrypted (`e1.` HMAC-SHA256 CTR + encrypt-then-MAC); the relay sees only ciphertext and metadata (IPs, timing, sizes).
-- A secret hardcoded in a source file can still be paraphrased out of an answer.
+- At most 1 in-flight question per asker per session (subsequent asks return 409 until answered; an unanswered question expires after 130 seconds).
+- Output redaction (AWS keys, private keys, `sk-`/`gh*`/`xox*`/`github_pat_` tokens, Google keys, `KEY=` assignments, `name: value` settings, URL passwords, bearer tokens) is a safety net only; a secret hardcoded in a source file can still be paraphrased out of an answer.

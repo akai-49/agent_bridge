@@ -49,7 +49,7 @@ By default, Machine B answers questions asked by Machine A. Answering on Machine
    `"Ask the frontend bridge: how is the user profile page structured?"`
    Claude calls `bridge_ask(question="...")`, encrypted and signed for A's responder.
 
-> **Compatibility:** `0.3.0` and `0.2.0` can talk to each other; `0.1.x` cannot talk to either. Pairings from `0.2.0` must be redone after updating to `0.3.0`.
+> **Compatibility:** `0.3.1`, `0.3.0`, and `0.2.0` can talk to each other; `0.1.x` cannot talk to any of them. Updating from `0.3.0` needs no new pairing; pairings from `0.2.0` must be redone after updating.
 
 ### 3. Read-Only Responder Security
 - B's responder runs `claude -p` with `--tools Read,Grep,Glob`, `--allowedTools Read,Grep,Glob`, `--disallowedTools`, `--strict-mcp-config`, `--setting-sources ""`, `--disable-slash-commands`, `--no-session-persistence`, `--model sonnet`, `--max-turns 8`, and `--settings` (a `PreToolUse` hook running `responder.py --guard`).
@@ -58,18 +58,18 @@ By default, Machine B answers questions asked by Machine A. Answering on Machine
 - `--guard` runs on every `Read`, `Grep`, and `Glob` call to confine paths inside the repository root, block `..` traversal, `~`, symlinks escaping the repo, and dotfiles/hidden paths, and restrict `Read` (and `Grep` on existing files) to allowlisted text/code extensions.
 - Relay HTTP redirects are refused so bearer tokens are never forwarded.
 - Execution environment is scrubbed (passes only `PATH`, `HOME`, `USER`, and `LOGNAME`).
-- Output is scrubbed with automated regex redaction (AWS keys, private keys, `sk-`/`gh*`/`xox*` tokens, `KEY=` assignments).
+- Output is scrubbed with automated regex redaction (AWS keys, private keys, `sk-`/`gh*`/`xox*`/`github_pat_` tokens, Google keys, `KEY=` assignments, `name: value` settings, URL passwords, bearer tokens).
 - All requests, questions, answers, and rejections are logged to `~/.claude-bridge/audit.jsonl`.
 
 ### 4. Operational Limits
 - **Question size:** Maximum 4096 bytes per question.
-- **In-flight limit:** Exactly 1 in-flight question per asker per session (subsequent asks return 409 until answered).
+- **In-flight limit:** Exactly 1 in-flight question per asker per session (subsequent asks return 409 until answered; an unanswered question expires after 130 seconds).
 - **Rate limits:** Maximum 20 questions/hour per asker per session on the relay; responder enforces a local budget of 30/hour and 200/day.
 - **Timeouts:** 120-second execution timeout on B; 130-second poll wait on A.
 - **Lifetimes:** 15-minute single-use token TTL; session length is set by the relay (`RELAY_SESSION_TTL_HOURS`, default 8 hours).
 
 ### 5. Known Limits
-- **Source secret leakage:** Redaction filters known credentials, but hardcoded secrets in source code files can potentially leak if paraphrased by the language model. Never commit plain secrets to source repositories.
+- **Source secret leakage:** Automated redaction is a safety net only — it filters known credentials, but hardcoded secrets in source code files can potentially leak if paraphrased by the language model. Never commit plain secrets to source repositories.
 
 ## Public / open relay
 Run one shared relay for many developers without handing everyone a key.
@@ -77,7 +77,7 @@ Run one shared relay for many developers without handing everyone a key.
 | Env var | Default | Meaning |
 |---|---|---|
 | `RELAY_OPEN=1` (or `--open`) | off | Allow a public bind with no `RELAY_KEY`. If `RELAY_KEY` is also set, `/invite` still requires it. |
-| `RELAY_TRUST_PROXY=1` | off | Rate-limit by the rightmost `X-Forwarded-For` entry (set this behind Render/nginx; never otherwise). |
+| `RELAY_TRUST_PROXY` | unset (`0`) | Number of proxies in front of the relay; rate-limits by that entry from the right of `X-Forwarded-For` (`2` on Render, `1` behind a single nginx, unset otherwise). |
 | `RELAY_INVITES_PER_IP_HOUR` | 10 | Invites per client IP per hour (429 beyond). |
 | `RELAY_JOIN_FAILS_PER_IP_HOUR` | 30 | Failed joins per IP per hour (429). |
 | `RELAY_MAX_PENDING_INVITES` / `RELAY_MAX_SESSIONS` | 1000 / 500 | Global caps (503 `relay_full`). |
@@ -86,4 +86,4 @@ Run one shared relay for many developers without handing everyone a key.
 
 - Questions and answers are **end-to-end encrypted** (HMAC-SHA256 CTR + encrypt-then-MAC, key only inside the invite token). The operator sees ciphertext, plus metadata: IPs, timing, sizes.
 - Expired invites/sessions are purged automatically; request bodies over 256 KB are rejected.
-- **Compatibility:** `0.3.0` and `0.2.0` can talk to each other; `0.1.x` cannot talk to either. Clients only need `BRIDGE_RELAY_KEY` if the relay sets `RELAY_KEY`.
+- **Compatibility:** `0.3.1`, `0.3.0`, and `0.2.0` can talk to each other; `0.1.x` cannot talk to any of them. Clients only need `BRIDGE_RELAY_KEY` if the relay sets `RELAY_KEY`.
