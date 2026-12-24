@@ -37,7 +37,9 @@ PEERS, GRANTS, INBOX = HOME / "peers.json", HOME / "grants.json", HOME / "inbox"
 MAX_READ = 512 * 1024
 MAX_WRITE = 1024 * 1024
 DENY = [".env*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", ".git", ".ssh", ".aws",
-        "*credential*", "*secret*", "node_modules", "__pycache__", ".venv"]
+        "*credential*", "*secret*", "node_modules", "__pycache__", ".venv",
+        ".npmrc", ".netrc", ".pypirc", "*.env", "*.env.*", "*.tfvars", "*.tfstate*",
+        "*.p12", "*.pfx", "*.jks", ".claude-bridge"]
 MODES = {"read": 1, "write": 2}
 
 
@@ -383,8 +385,11 @@ def t_bridge_invite(relay_url=None):
     relay_key = os.environ.get("BRIDGE_RELAY_KEY")
     if relay_key:
         if env_relay:
-            if clean_relay == check_relay_url(env_relay):
-                headers["X-Relay-Key"] = relay_key
+            try:
+                if clean_relay == check_relay_url(env_relay):
+                    headers["X-Relay-Key"] = relay_key
+            except BridgeError:
+                pass
         elif explicit and clean_relay != DEFAULT_RELAY:
             headers["X-Relay-Key"] = relay_key
 
@@ -736,7 +741,9 @@ def t_bridge_ask(question):
         body = e.read().decode("utf-8", errors="replace")
         e.close()
         if code == 409:
-            raise BridgeError("Another question is currently in flight.") from e
+            raise BridgeError(
+                "Another question is still waiting for an answer. Try again in about 2 minutes."
+            ) from e
         if code == 413:
             raise BridgeError("Question payload too large (exceeds 4096 bytes).") from e
         if code == 429:
@@ -831,7 +838,25 @@ def t_bridge_status():
 
     paired = False
     if role == "B":
-        paired = bool(net.get("session_b") or net.get("session"))
+        session_b = net.get("session_b") or net.get("session")
+        paired = bool(session_b)
+        if session_b and relay_url:
+            try:
+                poll_url = f"{relay_url.rstrip('/')}/poll?wait=0"
+                req = urllib.request.Request(
+                    poll_url,
+                    headers={"Authorization": f"Bearer {session_b}"},
+                    method="GET",
+                )
+                with relay_urlopen(req, timeout=20, backoffs=()):
+                    pass
+            except urllib.error.HTTPError as e:
+                code = e.code
+                e.close()
+                if code == 401:
+                    raise BridgeError(SESSION_REJECTED_MSG) from e
+            except Exception:
+                pass
     elif role == "A":
         if net.get("invite_id") and net.get("poll_secret") and relay_url:
             try:

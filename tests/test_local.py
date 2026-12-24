@@ -106,6 +106,25 @@ class TestLocalTools(unittest.TestCase):
             (self.peer / f"f{i:03}.txt").touch()
         self.assertIn("more entries", bridge.t_ls("peer"))
 
+    def test_denied_secret_files(self):
+        for name in (
+            ".npmrc",
+            ".netrc",
+            ".pypirc",
+            "prod.env",
+            "prod.env.local",
+            "prod.tfvars",
+            "terraform.tfstate",
+            "terraform.tfstate.backup",
+            "cert.p12",
+            "cert.pfx",
+            "store.jks",
+            ".claude-bridge",
+        ):
+            self.assertTrue(bridge.denied(name), msg=name)
+        for name in ("environment.py", "env.py", "setup.cfg", "README.md"):
+            self.assertFalse(bridge.denied(name), msg=name)
+
 
 if __name__ == "__main__":
     unittest.main()
