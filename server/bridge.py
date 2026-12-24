@@ -61,8 +61,13 @@ def get_home() -> Path:
     return Path(os.environ.get("BRIDGE_HOME") or Path.home() / ".claude-bridge")
 
 
+def get_net_dir() -> Path:
+    key = hashlib.sha1(cwd_path().encode("utf-8")).hexdigest()[:12]
+    return get_home() / "net" / key
+
+
 def get_net_path() -> Path:
-    return get_home() / "net.json"
+    return get_net_dir() / "net.json"
 
 
 def secure_jwrite(p: Path, data: dict) -> None:
@@ -364,7 +369,7 @@ def t_bridge_join(token, confirm_relay):
     except Exception as e:
         raise BridgeError(f"Failed to join bridge relay: {e}") from e
 
-    config_path = get_home() / "responder_config.json"
+    config_path = get_net_dir() / "responder_config.json"
     audit_path = get_home() / "audit.jsonl"
     config_dict = {
         "repo_root": repo_root,
@@ -413,7 +418,7 @@ def t_bridge_serve(confirm_folder):
 
     net_file = get_net_path()
     if not net_file.is_file():
-        raise BridgeError("Not paired. Call bridge_invite or bridge_join first.")
+        raise BridgeError(f"This folder ({current_folder}) is not paired. Call bridge_invite or bridge_join here first.")
 
     net = jread(net_file, {})
     if not net:
@@ -474,7 +479,7 @@ def t_bridge_serve(confirm_folder):
     if existing_pid and is_pid_alive(existing_pid):
         return f"already serving {serving_folder}"
 
-    config_path = get_home() / "responder_config.json"
+    config_path = get_net_dir() / "responder_config.json"
     audit_path = get_home() / "audit.jsonl"
     config_dict = {
         "repo_root": current_folder,
@@ -509,7 +514,7 @@ def t_bridge_ask(question):
 
     net_file = get_net_path()
     if not net_file.is_file():
-        raise BridgeError("Not paired. Call bridge_invite or bridge_join first.")
+        raise BridgeError(f"This folder ({cwd_path()}) is not paired. Call bridge_invite or bridge_join here first.")
 
     net = jread(net_file, {})
     if not net:

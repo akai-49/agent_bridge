@@ -76,7 +76,7 @@ class TestBridgeNet(unittest.TestCase):
         self.assertTrue(parsed["e2e_key"])
 
         # Check net.json in BRIDGE_HOME
-        net_path = self.home_a / "net.json"
+        net_path = bridge.get_net_path()
         self.assertTrue(net_path.is_file())
 
         # Check 0600 permissions
@@ -134,7 +134,7 @@ class TestBridgeNet(unittest.TestCase):
             self.assertTrue(cfg_data["repo_root"])
 
             # net.json on B has 0600 permissions and records PID
-            net_b_path = home_b / "net.json"
+            net_b_path = bridge.get_net_path()
             self.assertTrue(net_b_path.is_file())
             self.assertEqual(stat.S_IMODE(net_b_path.stat().st_mode), 0o600)
             net_b = json.loads(net_b_path.read_text())
@@ -246,7 +246,7 @@ class TestBridgeNet(unittest.TestCase):
         with patch.object(bridge, "spawn_responder", spawn_mock):
             bridge.bridge_join(token, confirm_relay=self.relay_url)
 
-        net_b_path = home_b / "net.json"
+        net_b_path = bridge.get_net_path()
         self.assertTrue(net_b_path.is_file())
 
         kill_mock = MagicMock()
@@ -362,6 +362,16 @@ class TestBridgeNet(unittest.TestCase):
         text = resp["result"]["content"][0]["text"]
         status_dict = json.loads(text)
         self.assertFalse(status_dict["paired"])
+
+    def test_two_projects_keep_separate_pairings(self):
+        self.addCleanup(os.environ.pop, "BRIDGE_PATH", None)
+        ids = {}
+        for name in ("p1", "p2"):
+            (self.base_dir / name).mkdir()
+            os.environ["BRIDGE_PATH"] = str(self.base_dir / name)
+            ids[name] = parse_token(bridge.bridge_invite(self.relay_url))["invite_id"]
+        os.environ["BRIDGE_PATH"] = str(self.base_dir / "p1")
+        self.assertEqual(bridge.jread(bridge.get_net_path(), {})["invite_id"], ids["p1"])
 
 
 if __name__ == "__main__":
