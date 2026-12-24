@@ -501,6 +501,24 @@ class TestTeamToolsUnit(unittest.TestCase):
         self.assertIn("asks", tools["team_send"]["description"].lower())
         self.assertIn("untrusted", tools["team_inbox"]["description"].lower())
 
+    def test_version_matches_everywhere(self) -> None:
+        root = Path(__file__).resolve().parent.parent
+        plugin = json.loads((root / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+        plugin_ver = plugin["version"]
+
+        buf = io.StringIO()
+        with patch("sys.stdout", buf):
+            bridge.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        init_resp = json.loads(buf.getvalue())
+        server_ver = init_resp["result"]["serverInfo"]["version"]
+
+        self.assertEqual(plugin_ver, "0.4.0")
+        self.assertEqual(server_ver, plugin_ver)
+        self.assertEqual(
+            discord_api.USER_AGENT,
+            f"DiscordBot (https://github.com/akai-49/agent_bridge, {plugin_ver})",
+        )
+
     def test_inbox_indents_forged_headers_and_pages_indented_length(self) -> None:
         st = self._base_state()
         ts = 1798128480

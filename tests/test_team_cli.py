@@ -258,7 +258,10 @@ class _TeamCliTestsMixin:
         with acting_as(home2):
             rc2, lines2 = _run_cli(["create"], answers=["Beta", "OtherMgr"], hidden=[tok3])
             self.assertEqual(rc2, 1)
-            self.assertIn("ab-team", "\n".join(lines2).lower())
+            joined2 = "\n".join(lines2).lower()
+            self.assertIn("ab-team", joined2)
+            self.assertIn("old team", joined2)
+            self.assertIn("delete the ab- channels in discord first", joined2)
             self.assertIsNone(team.load())
 
         # Case-insensitive check when channel is AB-Team
@@ -267,6 +270,7 @@ class _TeamCliTestsMixin:
         with acting_as(home2):
             rc3, lines3 = _run_cli(["create"], answers=["Beta", "OtherMgr"], hidden=[tok3])
             self.assertEqual(rc3, 1)
+            self.assertIn("delete the ab- channels in discord first", "\n".join(lines3).lower())
             self.assertIsNone(team.load())
 
     def test_invite_waits_until_the_bot_is_added(self) -> None:
@@ -823,6 +827,19 @@ class TestTeamCliUnit(_TeamCliTestsMixin, unittest.TestCase):
         self.assertEqual(res.returncode, 2)
         for cmd in ("create", "invite", "remove", "leave"):
             self.assertIn(cmd, res.stdout)
+
+    def test_create_sync_failure_still_succeeds(self) -> None:
+        home = self._new_home("create_sync_fail")
+        mgr_tok = self.fake.add_bot("Meera", perms=MANAGER_PERMS)
+        with acting_as(home), patch.object(team, "sync", side_effect=DiscordError(0, "offline")):
+            rc, lines = _run_cli(["create"], answers=["Acme", "Meera"], hidden=[mgr_tok])
+            self.assertEqual(rc, 0, "\n".join(lines))
+            joined = "\n".join(lines)
+            self.assertIn("Team Acme is ready.", joined)
+            self.assertIn("the next time Claude Code is open", joined)
+            st = team.load()
+            assert st is not None
+            self.assertEqual(len(st["outbox"]), 1)
 
 
 class TestTeamCliFake(_TeamCliTestsMixin, unittest.TestCase):

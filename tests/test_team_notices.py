@@ -228,16 +228,20 @@ class TestTeamNoticesUnit(unittest.TestCase):
     def test_offline_opening_is_short_and_harmless(self) -> None:
         st = self._state()
         off_bot = _MockBot(fetch_fn=lambda ch, a, dl: (_ for _ in ()).throw(DiscordError(0, "offline")))
+        slow_bot = _MockBot(fetch_fn=lambda ch, a, dl: ([], False) if ch == "100" else ([], True))
+        expected_offline = "[Acme] Could not reach Discord. Messages will appear when the connection is back."
         with acting_as(self.tmp):
-            team.save(st)
-            buf = io.StringIO()
-            with patch.object(discord_api, "Bot", return_value=off_bot), contextlib.redirect_stdout(buf):
-                rc = team.main(["session-start"])
-            self.assertEqual(rc, 0)
-            self.assertEqual(
-                buf.getvalue().strip(),
-                "[Acme] Could not reach Discord. Messages will appear when the connection is back.",
-            )
+            for bot in (off_bot, slow_bot):
+                team.save(json.loads(json.dumps(st)))
+                buf = io.StringIO()
+                with patch.object(discord_api, "Bot", return_value=bot), contextlib.redirect_stdout(buf):
+                    rc = team.main(["session-start"])
+                self.assertEqual(rc, 0)
+                data = json.loads(buf.getvalue())
+                self.assertEqual(data["systemMessage"], expected_offline)
+                self.assertEqual(data["hookSpecificOutput"]["hookEventName"], "SessionStart")
+                self.assertEqual(data["hookSpecificOutput"]["additionalContext"], expected_offline)
+                self.assertNotIn("Call team_inbox", data["hookSpecificOutput"]["additionalContext"])
 
             # Offline with already-saved unnoticed messages shows both
             st["inbox"] = [{"id": "9", "from": "Asha", "role": "Tester", "to": "20", "text": "saved", "ts": 100, "noticed": False}]
@@ -245,9 +249,14 @@ class TestTeamNoticesUnit(unittest.TestCase):
             buf2 = io.StringIO()
             with patch.object(discord_api, "Bot", return_value=off_bot), contextlib.redirect_stdout(buf2):
                 team.session_start()
-            out2 = buf2.getvalue()
-            self.assertIn("[Acme] Could not reach Discord. Messages will appear when the connection is back.", out2)
-            self.assertIn("Asha (Tester) sent you a message", out2)
+            data2 = json.loads(buf2.getvalue())
+            self.assertEqual(data2["hookSpecificOutput"]["hookEventName"], "SessionStart")
+            self.assertIn(expected_offline, data2["systemMessage"])
+            self.assertIn("Asha (Tester) sent you a message", data2["systemMessage"])
+            self.assertEqual(
+                data2["hookSpecificOutput"]["additionalContext"],
+                data2["systemMessage"] + "\n" + team._NOTICE_ACTION,
+            )
 
     def test_session_start_access_lost_corrupt_and_lock_busy(self) -> None:
         st = self._state()
@@ -258,7 +267,10 @@ class TestTeamNoticesUnit(unittest.TestCase):
             with patch.object(discord_api, "Bot", return_value=lost_bot), contextlib.redirect_stdout(buf):
                 rc = team.main(["session-start"])
             self.assertEqual(rc, 0)
-            self.assertTrue(buf.getvalue().startswith("[agent-bridge] You no longer have access to team Acme"))
+            lost_data = json.loads(buf.getvalue())
+            self.assertTrue(lost_data["systemMessage"].startswith("[agent-bridge] You no longer have access to team Acme"))
+            self.assertEqual(lost_data["hookSpecificOutput"]["hookEventName"], "SessionStart")
+            self.assertEqual(lost_data["hookSpecificOutput"]["additionalContext"], lost_data["systemMessage"])
 
             # Lock busy -> print nothing
             buf_busy = io.StringIO()
@@ -266,15 +278,18 @@ class TestTeamNoticesUnit(unittest.TestCase):
                 team.session_start()
             self.assertEqual(buf_busy.getvalue(), "")
 
-            # Corrupt file -> plain [agent-bridge] line, exit code 0
+            # Corrupt file -> single JSON line with [agent-bridge], exit code 0
             team.team_path().write_text('{"v": 1, "team": "Ac', encoding="utf-8")
             buf_bad = io.StringIO()
             with contextlib.redirect_stdout(buf_bad):
                 rc2 = team.main(["session-start"])
             self.assertEqual(rc2, 0)
             out_bad = buf_bad.getvalue().strip()
-            self.assertTrue(out_bad.startswith("[agent-bridge] "))
             self.assertEqual(len(out_bad.splitlines()), 1)
+            bad_data = json.loads(out_bad)
+            self.assertTrue(bad_data["systemMessage"].startswith("[agent-bridge] "))
+            self.assertEqual(bad_data["hookSpecificOutput"]["hookEventName"], "SessionStart")
+            self.assertEqual(bad_data["hookSpecificOutput"]["additionalContext"], bad_data["systemMessage"])
 
     def test_prompt_notice_throttle_errors_and_bridge_notify(self) -> None:
         st = self._state(synced_at=0)
@@ -474,7 +489,10 @@ class TestTeamNoticesUnit(unittest.TestCase):
             )
             self.assertEqual(p_corrupt.returncode, 0)
             self.assertEqual(p_corrupt.stderr, "")
-            self.assertTrue(p_corrupt.stdout.startswith("[agent-bridge] "))
+            corrupt_data = json.loads(p_corrupt.stdout)
+            self.assertTrue(corrupt_data["systemMessage"].startswith("[agent-bridge] "))
+            self.assertEqual(corrupt_data["hookSpecificOutput"]["hookEventName"], "SessionStart")
+            self.assertEqual(corrupt_data["hookSpecificOutput"]["additionalContext"], corrupt_data["systemMessage"])
 
         hooks = json.loads((ROOT / "hooks/hooks.json").read_text(encoding="utf-8"))
         self.assertIn("UserPromptSubmit", hooks["hooks"])
@@ -623,10 +641,11 @@ class TestTeamNoticesFake(unittest.TestCase):
             elapsed = time.monotonic() - t0
             self.assertEqual(rc, 0)
             self.assertLess(elapsed, 2.0)
-            self.assertEqual(
-                buf.getvalue().strip(),
-                "[Acme] Could not reach Discord. Messages will appear when the connection is back.",
-            )
+            data = json.loads(buf.getvalue())
+            expected_offline = "[Acme] Could not reach Discord. Messages will appear when the connection is back."
+            self.assertEqual(data["systemMessage"], expected_offline)
+            self.assertEqual(data["hookSpecificOutput"]["hookEventName"], "SessionStart")
+            self.assertEqual(data["hookSpecificOutput"]["additionalContext"], expected_offline)
 
     def test_slow_discord_does_not_hold_up_a_prompt(self) -> None:
         with acting_as(self.homes["Meera"]):
@@ -713,7 +732,10 @@ class TestTeamNoticesFake(unittest.TestCase):
             self.assertEqual(rc, 0)
             lines = buf.getvalue().splitlines()
             self.assertEqual(len(lines), 1)
-            self.assertTrue(lines[0].startswith("[agent-bridge] "))
+            data = json.loads(lines[0])
+            self.assertTrue(data["systemMessage"].startswith("[agent-bridge] "))
+            self.assertEqual(data["hookSpecificOutput"]["hookEventName"], "SessionStart")
+            self.assertEqual(data["hookSpecificOutput"]["additionalContext"], data["systemMessage"])
 
 
 if __name__ == "__main__":

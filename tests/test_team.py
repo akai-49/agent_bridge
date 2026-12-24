@@ -265,6 +265,23 @@ class TestTeamUnit(unittest.TestCase):
             self.assertEqual([m["text"] for m in st1["inbox"]], ["team msg"])
             self.assertEqual(st1["cursors"].get("100"), "501")
             self.assertNotIn("200", st1["cursors"])
+            self.assertGreater(st1["synced_at"], 0)
+
+        # Case 1b: incomplete empty team fetch keeps outbox flush, leaves synced_at unset, raises DiscordError(0)
+        st_slow = json.loads(json.dumps(base_state))
+        st_slow["outbox"] = [["100", "flushed"]]
+        bot_slow = _FakeSyncBot(fetch_fn=lambda ch, after, dl: ([], False) if ch == "100" else ([], True))
+        with acting_as(self.tmp), patch.object(discord_api, "Bot", return_value=bot_slow):
+            team.save(st_slow)
+            with self.assertRaises(DiscordError) as ctx_slow:
+                team.sync(st_slow)
+            self.assertEqual(ctx_slow.exception.status, 0)
+            self.assertEqual(str(ctx_slow.exception), "Discord took too long to answer.")
+            self.assertEqual(st_slow["synced_at"], 0)
+            saved_slow = team.load()
+            assert saved_slow is not None
+            self.assertEqual(saved_slow["outbox"], [])
+            self.assertEqual(saved_slow["synced_at"], 0)
 
         # Case 2: role channel fetch error still delivers team messages and raises at end
         st2 = json.loads(json.dumps(base_state))

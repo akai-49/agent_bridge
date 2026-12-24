@@ -19,6 +19,12 @@ The tests run on macOS, Linux, and Windows, but nobody has yet used the plugin o
 - Answering a peer's questions (`bridge_join`, `bridge_serve`) needs Claude Code from the native Windows installer (`claude.exe`, not the npm version) and version `2.1.295` or later. Otherwise the plugin refuses, because it could not guarantee the read-only guard. Asking questions works without this.
 - Files in `%USERPROFILE%\.claude-bridge` are protected by your Windows account, not by file mode `0600`.
 
+## Teams over Discord
+Send encrypted team messages to a person, a role, or everyone directly from Claude Code using a free Discord server — free, with no relay or server of your own to run.
+
+- Tools: `team_status`, `team_join`, `team_send`, `team_inbox` (creating, inviting, removing, and leaving run as terminal commands via `server/team_cli.py`, so teammate messages cannot trigger them).
+- Setup guide: [docs/TEAM-SETUP.md](docs/TEAM-SETUP.md).
+
 ## Cross-machine mode
 
 Cross-machine mode allows an agent on Machine A to ask questions about code on Machine B through an authenticated relay. Machine B answers automatically using a detached read-only responder daemon.
@@ -56,7 +62,7 @@ By default, Machine B answers questions asked by Machine A. Answering on Machine
    `"Ask the frontend bridge: how is the user profile page structured?"`
    Claude calls `bridge_ask(question="...")`, encrypted and signed for A's responder.
 
-> **Compatibility:** `0.3.2`, `0.3.1`, `0.3.0`, and `0.2.0` can talk to each other; `0.1.x` cannot talk to any of them. Updating from `0.3.x` needs no new pairing; pairings from `0.2.0` must still be redone.
+> **Compatibility:** `0.4.0`, `0.3.2`, `0.3.1`, `0.3.0`, and `0.2.0` can talk to each other; `0.1.x` cannot talk to any of them. Updating from `0.3.x` needs no new pairing; pairings from `0.2.0` must still be redone.
 
 ### 3. Read-Only Responder Security
 - B's responder runs `claude -p` with `--tools Read,Grep,Glob`, `--allowedTools Read,Grep,Glob`, `--disallowedTools`, `--strict-mcp-config`, `--setting-sources ""`, `--disable-slash-commands`, `--no-session-persistence`, `--model sonnet`, `--max-turns 8`, and `--settings` (a `PreToolUse` hook running `responder.py --guard`).
@@ -93,4 +99,4 @@ Run one shared relay for many developers without handing everyone a key.
 
 - Questions and answers are **end-to-end encrypted** (HMAC-SHA256 CTR + encrypt-then-MAC, key only inside the invite token). The operator sees ciphertext, plus metadata: IPs, timing, sizes.
 - Expired invites/sessions are purged automatically; request bodies over 256 KB are rejected.
-- **Compatibility:** `0.3.2`, `0.3.1`, `0.3.0`, and `0.2.0` can talk to each other; `0.1.x` cannot talk to any of them. Clients only need `BRIDGE_RELAY_KEY` if the relay sets `RELAY_KEY`.
+- **Compatibility:** `0.4.0`, `0.3.2`, `0.3.1`, `0.3.0`, and `0.2.0` can talk to each other; `0.1.x` cannot talk to any of them. Clients only need `BRIDGE_RELAY_KEY` if the relay sets `RELAY_KEY`.

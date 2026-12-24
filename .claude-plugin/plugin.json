@@ -1,7 +1,7 @@
 {
   "name": "agent-bridge",
-  "version": "0.3.2",
-  "description": "Let Claude sessions in different project folders share files and messages through explicit, revocable grants.",
+  "version": "0.4.0",
+  "description": "Let Claude sessions share files locally, answer questions across machines via a relay, or exchange encrypted team messages over Discord.",
   "author": {
     "name": "Abhishek Hiremath"
   },

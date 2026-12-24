@@ -32,8 +32,8 @@ Then start Claude from your **project folder** as normal (restart it if it was a
 cd ~/my-project            # A: frontend repo.  B: backend repo ROOT (see warning below)
 claude
 ```
-**Verify it loaded:** ask Claude "list your bridge tools". You should see 16 `bridge_*` tools
-(`bridge_invite`, `bridge_join`, `bridge_serve`, `bridge_ask`, `bridge_status`, `bridge_net_revoke`, `bridge_grep`, plus the local ones).
+**Verify it loaded:** ask Claude "list your bridge tools". You should see 20 tools
+(`bridge_invite`, `bridge_join`, `bridge_serve`, `bridge_ask`, `bridge_status`, `bridge_net_revoke`, `bridge_grep`, plus the other local `bridge_*` tools and 4 `team_*` tools).
 Claude will ask permission the first time it uses a tool; approve it.
 
 Update later: `claude plugin marketplace update agent-bridge`, then `claude plugin update agent-bridge@agent-bridge`, then restart Claude. Updating from `0.3.x` needs no new pairing; pairings from `0.2.0` must still be redone.
@@ -105,7 +105,7 @@ Run one shared relay for many developers without handing everyone a key.
 
 - Questions and answers are **end-to-end encrypted** (HMAC-SHA256 CTR + encrypt-then-MAC, key only inside the invite token). The operator sees ciphertext, plus metadata: IPs, timing, sizes.
 - Expired invites/sessions are purged automatically; request bodies over 256 KB are rejected.
-- **Compatibility:** `0.3.2`, `0.3.1`, `0.3.0`, and `0.2.0` can talk to each other; `0.1.x` cannot talk to any of them. Clients only need `BRIDGE_RELAY_KEY` if the relay sets `RELAY_KEY`.
+- **Compatibility:** `0.4.0`, `0.3.2`, `0.3.1`, `0.3.0`, and `0.2.0` can talk to each other; `0.1.x` cannot talk to any of them. Clients only need `BRIDGE_RELAY_KEY` if the relay sets `RELAY_KEY`.
 
 ## 3. The test
 1. **A** (in Claude): *"Create a bridge invite and show me the token."* (Or specify a relay: *"Create a bridge invite using relay https://YOUR-URL and show me the token."*)
@@ -140,7 +140,7 @@ By default, Machine A asks and Machine B answers. To enable bi-directional Q&A s
 3. Check audit log on A: `tail ~/.claude-bridge/audit.jsonl` records B's question and A's answer.
 
 > **Important notes:**
-> - `0.3.2`, `0.3.1`, `0.3.0`, and `0.2.0` can talk to each other; `0.1.x` cannot talk to any of them. Updating from `0.3.x` needs no new pairing; pairings from `0.2.0` must still be redone.
+> - `0.4.0`, `0.3.2`, `0.3.1`, `0.3.0`, and `0.2.0` can talk to each other; `0.1.x` cannot talk to any of them. Updating from `0.3.x` needs no new pairing; pairings from `0.2.0` must still be redone.
 > - Re-pairing in the same folder ends that folder's previous session and stops its responder; different folders keep separate pairings.
 
 ## 4. Negative tests (all should be refused or safe)

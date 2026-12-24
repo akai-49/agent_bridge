@@ -437,6 +437,9 @@ def sync(state: dict, timeout: float = 20.0) -> None:
             ) from None
         raise
 
+    if not team_complete and not team_msgs:
+        raise discord_api.DiscordError(0, "Discord took too long to answer.")
+
     _process_messages(state, team_ch, "team", team_msgs)
     if team_msgs:
         cursors[team_ch] = team_msgs[-1]["id"]
@@ -833,6 +836,18 @@ def take_notice(state: dict) -> list[str]:
     return lines
 
 
+def _session_notice(text: str, has_messages: bool = False) -> None:
+    ctx = f"{text}\n{_NOTICE_ACTION}" if has_messages else text
+    payload = {
+        "systemMessage": text,
+        "hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": ctx,
+        },
+    }
+    print(json.dumps(payload))
+
+
 def session_start() -> None:
     """SessionStart hook: sync and print JSON notice for missed team messages."""
     if _is_sdk_entrypoint() or not team_path().exists():
@@ -842,7 +857,7 @@ def session_start() -> None:
             try:
                 state = load()
             except store.BridgeError as e:
-                print(f"[agent-bridge] {e}")
+                _session_notice(f"[agent-bridge] {e}")
                 return
             if state is None:
                 return
@@ -851,7 +866,7 @@ def session_start() -> None:
             try:
                 sync(state, timeout=_SESSION_SYNC_TIMEOUT)
             except AccessLost as e:
-                print(f"[agent-bridge] {e}")
+                _session_notice(f"[agent-bridge] {e}")
                 return
             except discord_api.DiscordError:
                 offline = True
@@ -872,16 +887,9 @@ def session_start() -> None:
         text = f"[{team_name}] While you were away:\n{bullets}"
         if offline:
             text = f"{text}\n{offline_line}"
-        payload = {
-            "systemMessage": text,
-            "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": f"{text}\n{_NOTICE_ACTION}",
-            },
-        }
-        print(json.dumps(payload))
+        _session_notice(text, has_messages=True)
     elif offline:
-        print(offline_line)
+        _session_notice(offline_line)
 
 
 def prompt_notice() -> None:

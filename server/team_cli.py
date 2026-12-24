@@ -220,7 +220,10 @@ def _cmd_create(
         raise BridgeError(" ".join(problems))
 
     if any(ch.casefold() == "ab-team" for ch in bot.channel_names(guild_id)):
-        raise BridgeError(f"Server {guild['name']} already has an ab-team channel.")
+        raise BridgeError(
+            f"Server {guild['name']} already has an ab-team channel. "
+            "If it is from an old team that nobody uses, delete the ab- channels in Discord first."
+        )
 
     team_name = team.check_name(ask("Team name: "), "Team name")
     mgr_name = team.check_name(ask("Your name: "), "Your name")
@@ -243,7 +246,10 @@ def _cmd_create(
         if problems:
             raise BridgeError(" ".join(problems))
         if any(ch.casefold() == "ab-team" for ch in bot.channel_names(guild_id)):
-            raise BridgeError(f"Server {guild['name']} already has an ab-team channel.")
+            raise BridgeError(
+                f"Server {guild['name']} already has an ab-team channel. "
+                "If it is from an old team that nobody uses, delete the ab- channels in Discord first."
+            )
 
         team_ch = bot.create_channel(guild_id, "ab-team", [mgr_id])
         team_key = team.new_key()
@@ -270,11 +276,20 @@ def _cmd_create(
         packed = team.pack(team_key, team_ch, mgr_id, team.member_list(state))
         state["outbox"].append([team_ch, packed])
         team.save(state)
-        team.sync(state)
+        sync_failed = False
+        try:
+            team.sync(state)
+        except discord_api.DiscordError:
+            sync_failed = True
 
     raw_path = str(Path(__file__).resolve())
     cli_path = f'"{raw_path}"' if " " in raw_path else raw_path
     out(f"Team {team_name} is ready.")
+    if sync_failed:
+        out(
+            "Could not reach Discord right now. The rest will be sent "
+            "the next time Claude Code is open."
+        )
     out(f"Next, invite someone by running: python3 {cli_path} invite")
     return 0
 
