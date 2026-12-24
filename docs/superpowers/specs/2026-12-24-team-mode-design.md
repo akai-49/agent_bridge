@@ -187,6 +187,12 @@ Each step gets its own plan and is useful alone. Steps 1 to 3 end with a test us
 
 If the monitor test fails, live notices arrive on the next prompt instead. If the bot test fails, stop and return to the owner.
 
+**Results, 2026-12-24.** Both tests passed, on macOS with Claude Code 2.1.358 and the owner's two real bots.
+
+- One bot reads another bot's messages in full over plain HTTPS, with the Message Content Intent on. A private channel is closed to a member's bot until the manager's bot allows it.
+- `after=0&limit=1` returns the oldest message. Attached files download from Discord's file server without the bot token.
+- A plugin monitor's output reaches an idle session: Claude replied two seconds later with nobody typing. Each notice therefore costs one short Claude turn, so the monitor puts everything new in one notice.
+
 ## Success
 
 - With Claude Code and the plugin already installed, someone non-technical can join in under five minutes with only the code.
