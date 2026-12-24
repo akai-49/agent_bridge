@@ -274,7 +274,7 @@ class Bot:
 
     def app(self) -> dict:
         """Return the bot application object."""
-        return self.request("GET", "/oauth2/applications/@me")
+        return self.request("GET", "/applications/@me")
 
     def guilds(self) -> list[dict]:
         """Return guilds the bot belongs to, with id, name, and int permissions."""
@@ -309,7 +309,7 @@ class Bot:
             if sbid not in seen:
                 seen.add(sbid)
                 overwrites.append(
-                    {"id": sbid, "type": 1, "allow": str(_VIEW_CHANNEL), "deny": "0"}
+                    {"id": sbid, "type": 1, "allow": str(MEMBER_PERMS), "deny": "0"}
                 )
         resp = self.request(
             "POST",
@@ -324,11 +324,11 @@ class Bot:
         return [str(ch["name"]) for ch in data]
 
     def allow(self, channel: str, bot_id: str) -> None:
-        """Allow bot_id to view a channel."""
+        """Allow bot_id to view and use a channel."""
         self.request(
             "PUT",
             f"/channels/{channel}/permissions/{bot_id}",
-            body={"type": 1, "allow": str(_VIEW_CHANNEL), "deny": "0"},
+            body={"type": 1, "allow": str(MEMBER_PERMS), "deny": "0"},
         )
 
     def kick(self, guild: str, bot_id: str) -> None:
@@ -363,7 +363,7 @@ class Bot:
         """Download an attachment for an ab1f message.
 
         Returns (text, should_continue). Refused attachments yield (None, True);
-        network failures, 5xx responses, or expired deadlines yield (None, False).
+        network failures, 408/429/5xx responses, or expired deadlines yield (None, False).
         """
         url = att.get("url", "")
         if not _file_host_ok(url):
@@ -406,7 +406,7 @@ class Bot:
                 e.close()
             except Exception:
                 pass
-            if e.code >= 500:
+            if e.code in (408, 429) or e.code >= 500:
                 return None, False
             return None, True
         except (
@@ -434,6 +434,8 @@ class Bot:
                 try:
                     raw_page = self.request("GET", f"/channels/{channel}/messages?after={q_after}&limit=100")
                 except DiscordError as e:
+                    if results and (e.status in (0, 429) or e.status >= 500):
+                        return results, False
                     if e.status == 0 and time.monotonic() >= eff_deadline:
                         return results, False
                     raise

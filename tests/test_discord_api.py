@@ -218,8 +218,14 @@ class TestDiscordApiFake(unittest.TestCase):
             unlisted_mgr.fetch_after(self.channel_id, "0", time.monotonic() + 5.0)
         self.assertEqual(ctx.exception.status, 403)
 
-        # Grant allow overwrite and verify access works
+        # Grant allow overwrite and verify access works with MEMBER_PERMS
         self.mgr.allow(self.channel_id, unlisted_mgr.me()["id"])
+        channels = self.mgr.request("GET", f"/guilds/{self.guild_id}/channels")
+        ch = next(c for c in channels if c["id"] == self.channel_id)
+        by_id = {o["id"]: o for o in ch["permission_overwrites"]}
+        self.assertEqual(by_id[self.guild_id]["deny"], str(1 << 10))
+        self.assertEqual(by_id[self.mem_id]["allow"], str(MEMBER_PERMS))
+        self.assertEqual(by_id[unlisted_mgr.me()["id"]]["allow"], str(MEMBER_PERMS))
         msgs, complete = unlisted_mgr.fetch_after(self.channel_id, "0", time.monotonic() + 5.0)
         self.assertEqual(msgs, [])
         self.assertTrue(complete)
@@ -396,6 +402,130 @@ class TestDiscordApiUnit(unittest.TestCase):
                 {"id": sf2, "author": "u2", "text": None, "ts": 1700000001},
             ],
         )
+
+    def test_app_endpoint_and_channel_overwrites_use_member_perms(self) -> None:
+        bot = Bot("t")
+        seen: list[tuple[str, str, dict | None]] = []
+
+        def fake_open(req, timeout=0, backoffs=(), sleep_fn=time.sleep):
+            body = json.loads(req.data.decode("utf-8")) if req.data else None
+            seen.append((req.get_method(), req.full_url, body))
+            if req.get_method() == "PUT":
+                return _FakeHTTPResponse(b"", status=204)
+            return _FakeHTTPResponse(b'{"id": "55"}')
+
+        with patch("server.discord_api.relay_urlopen", side_effect=fake_open):
+            bot.app()
+            bot.create_channel("100", "team", ["11", "22", "11"])
+            bot.allow("55", "33")
+
+        self.assertEqual(seen[0][:2], ("GET", f"{discord_api.API}/applications/@me"))
+        self.assertEqual(seen[1][:2], ("POST", f"{discord_api.API}/guilds/100/channels"))
+        self.assertEqual(
+            seen[1][2],
+            {
+                "name": "team",
+                "type": 0,
+                "permission_overwrites": [
+                    {"id": "100", "type": 0, "allow": "0", "deny": str(1 << 10)},
+                    {"id": "11", "type": 1, "allow": str(MEMBER_PERMS), "deny": "0"},
+                    {"id": "22", "type": 1, "allow": str(MEMBER_PERMS), "deny": "0"},
+                ],
+            },
+        )
+        self.assertEqual(seen[2][:2], ("PUT", f"{discord_api.API}/channels/55/permissions/33"))
+        self.assertEqual(seen[2][2], {"type": 1, "allow": str(MEMBER_PERMS), "deny": "0"})
+
+    def test_download_attachment_408_429_stop_and_404_continues(self) -> None:
+        bot = Bot("t")
+        sf1 = str((1700000000 * 1000 - 1420070400000) << 22)
+        sf2 = str(((1700000001 * 1000 - 1420070400000) << 22) | 1)
+
+        for code in (408, 429):
+            page_msgs = [
+                {
+                    "id": sf2,
+                    "author": {"id": "u2"},
+                    "content": "ab1f",
+                    "attachments": [{"url": "https://cdn.discordapp.com/a/2.txt", "size": 5}],
+                },
+                {"id": sf1, "author": {"id": "u1"}, "content": "hi", "attachments": []},
+            ]
+
+            def fake_open(req, timeout=0, backoffs=(), sleep_fn=time.sleep, err_code=code):
+                if "/messages" in req.full_url:
+                    return _FakeHTTPResponse(json.dumps(page_msgs).encode("utf-8"))
+                raise _http_error(err_code)
+
+            with patch("server.discord_api.relay_urlopen", side_effect=fake_open):
+                msgs, complete = bot.fetch_after("c1", "0", time.monotonic() + 5.0)
+            self.assertFalse(complete)
+            self.assertEqual(len(msgs), 1)
+            self.assertEqual(msgs[0]["id"], sf1)
+
+        page_404 = [
+            {
+                "id": sf1,
+                "author": {"id": "u1"},
+                "content": "ab1f",
+                "attachments": [{"url": "https://cdn.discordapp.com/a/1.txt", "size": 5}],
+            }
+        ]
+
+        def fake_open_404(req, timeout=0, backoffs=(), sleep_fn=time.sleep):
+            if "/messages" in req.full_url:
+                return _FakeHTTPResponse(json.dumps(page_404).encode("utf-8"))
+            raise _http_error(404)
+
+        with patch("server.discord_api.relay_urlopen", side_effect=fake_open_404):
+            msgs, complete = bot.fetch_after("c1", "0", time.monotonic() + 5.0)
+        self.assertTrue(complete)
+        self.assertEqual(msgs, [{"id": sf1, "author": "u1", "text": None, "ts": 1700000000}])
+
+    def test_fetch_after_later_page_errors(self) -> None:
+        bot = Bot("t", max_wait=0.01)
+        base_ms = 1700000000 * 1000 - 1420070400000
+        page1 = [
+            {"id": str((base_ms + i) << 22), "author": {"id": "u1"}, "content": f"m{i}", "attachments": []}
+            for i in range(99, -1, -1)
+        ]
+
+        for make_err in (
+            lambda: urllib.error.URLError("net down"),
+            lambda: _http_error(429, b'{"retry_after": 60}'),
+            lambda: _http_error(500),
+        ):
+            calls = []
+
+            def fake_open(req, timeout=0, backoffs=(), sleep_fn=time.sleep, err_fn=make_err):
+                calls.append(1)
+                if len(calls) == 1:
+                    return _FakeHTTPResponse(json.dumps(page1).encode("utf-8"))
+                raise err_fn()
+
+            with patch("server.discord_api.relay_urlopen", side_effect=fake_open):
+                msgs, complete = bot.fetch_after("c1", "0", time.monotonic() + 10.0)
+            self.assertFalse(complete)
+            self.assertEqual(len(msgs), 100)
+
+        for code in (401, 403, 404):
+            calls = []
+
+            def fake_open_fatal(req, timeout=0, backoffs=(), sleep_fn=time.sleep, err_code=code):
+                calls.append(1)
+                if len(calls) == 1:
+                    return _FakeHTTPResponse(json.dumps(page1).encode("utf-8"))
+                raise _http_error(err_code)
+
+            with patch("server.discord_api.relay_urlopen", side_effect=fake_open_fatal):
+                with self.assertRaises(DiscordError) as ctx:
+                    bot.fetch_after("c1", "0", time.monotonic() + 10.0)
+            self.assertEqual(ctx.exception.status, code)
+
+        with patch("server.discord_api.relay_urlopen", side_effect=_http_error(500)):
+            with self.assertRaises(DiscordError) as ctx:
+                bot.fetch_after("c1", "0", time.monotonic() + 10.0)
+        self.assertEqual(ctx.exception.status, 500)
 
 
 if __name__ == "__main__":

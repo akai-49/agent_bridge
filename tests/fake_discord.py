@@ -540,7 +540,7 @@ class FakeDiscord:
             if method == "GET" and parts == ["users", "@me"]:
                 return 200, {"id": bid, "username": bot["name"], "bot": True}, False
 
-            if method == "GET" and parts == ["oauth2", "applications", "@me"]:
+            if method == "GET" and parts == ["applications", "@me"]:
                 flags = GATEWAY_MESSAGE_CONTENT_LIMITED if bot["intent"] else 0
                 return 200, {"id": bid, "name": bot["name"], "flags": flags}, False
 
