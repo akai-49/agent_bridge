@@ -127,6 +127,7 @@ class TestOpenMode(OpenRelayBase):
         self.assertEqual(self.invite({"X-Forwarded-For": "3.3.3.3"})[0], 200)  # fewer entries than hops
 
     def test_stalled_request_is_dropped(self):
+        self.assertEqual(RelayHandler.timeout, 30)  # the patch below would hide a missing default
         with patch.object(RelayHandler, "timeout", 0.3):
             with socket.create_connection(("127.0.0.1", self.port), timeout=5) as sock:
                 sock.settimeout(5.0)
