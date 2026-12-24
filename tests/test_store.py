@@ -1,5 +1,6 @@
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -131,6 +132,55 @@ class TestStore(unittest.TestCase):
         )
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(json.loads(p.stdout), {"jsonrpc": "2.0", "id": 7, "result": {}})
+
+    def test_lock_excludes_another_process(self):
+        lock_path = Path(self.tmp.name) / "sub" / "sync.lock"
+        child_code = (
+            "import sys, time\n"
+            f"sys.path.insert(0, {str(ROOT)!r})\n"
+            "import server.store as store\n"
+            f"with store.lock({str(lock_path)!r}, 5.0):\n"
+            "    print('LOCKED', flush=True)\n"
+            "    time.sleep(30)\n"
+        )
+        proc = subprocess.Popen(
+            [sys.executable, "-c", child_code],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            assert proc.stdout is not None and proc.stderr is not None
+            line = proc.stdout.readline().strip()
+            if line != "LOCKED":
+                proc.kill()
+                self.fail(f"Child failed to lock ({line!r}): {proc.stderr.read()}")
+            with self.assertRaises(store.BridgeError) as ctx:
+                with store.lock(lock_path, 0.2):
+                    pass
+            self.assertIn("syncing", str(ctx.exception).lower())
+        finally:
+            proc.kill()
+            proc.wait(timeout=5)
+            if proc.stdout:
+                proc.stdout.close()
+            if proc.stderr:
+                proc.stderr.close()
+
+        with store.lock(lock_path, 1.0):
+            self.assertTrue(lock_path.exists())
+        self.assertTrue(lock_path.exists())
+        if not store.WINDOWS:
+            self.assertEqual(stat.S_IMODE(lock_path.stat().st_mode), 0o600)
+
+    def test_lock_creates_parent_and_releases_on_error(self):
+        lock_path = Path(self.tmp.name) / "nested" / "dir" / "team.lock"
+        with self.assertRaises(RuntimeError):
+            with store.lock(lock_path, 1.0):
+                raise RuntimeError("boom")
+        self.assertTrue(lock_path.exists())
+        with store.lock(lock_path, 0.2):
+            pass
 
 
 if __name__ == "__main__":

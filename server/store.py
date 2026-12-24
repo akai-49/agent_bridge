@@ -1,13 +1,15 @@
 """Shared UTF-8 file, JSON, and stdio helpers for agent-bridge."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+import errno
 import fnmatch
 import json
 import os
 import sys
 import time
 from pathlib import Path, PureWindowsPath
-from typing import Any
+from typing import Any, Iterator
 
 WINDOWS: bool = os.name == "nt"
 
@@ -113,3 +115,52 @@ def utf8_stdio() -> None:
     for stream in (sys.stdin, sys.stdout, sys.stderr):
         if stream is not None and hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
+
+
+@contextmanager
+def lock(path: Path | str, timeout: float = 10.0) -> Iterator[None]:
+    """Acquire an exclusive cross-process advisory file lock, or raise BridgeError."""
+    if WINDOWS:
+        import msvcrt
+    else:
+        import fcntl
+
+    lock_path = Path(path)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    deadline = time.monotonic() + timeout
+    locked = False
+    try:
+        while True:
+            try:
+                if WINDOWS:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+                break
+            except OSError as e:
+                if not (
+                    isinstance(e, (BlockingIOError, PermissionError))
+                    or e.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK)
+                ):
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise BridgeError(
+                        "Another Claude session is syncing. Try again in a few seconds."
+                    ) from None
+                time.sleep(min(0.05, remaining))
+        yield
+    finally:
+        if locked:
+            try:
+                if WINDOWS:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        os.close(fd)
