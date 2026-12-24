@@ -128,3 +128,45 @@ def make_team(fake: FakeDiscord, *people: tuple[str, str]) -> dict[str, Path]:
         homes[name] = mem_home
 
     return homes
+
+
+def make_invite(fake: FakeDiscord, mgr_home: Path, name: str, role: str) -> str:
+    """Create a member bot, update manager state + Discord, and return a brt1 invite code."""
+    with acting_as(mgr_home):
+        mgr = team.load()
+        assert mgr is not None
+        guild = mgr["guild"]
+        tok = fake.add_bot(name, perms=discord_api.MEMBER_PERMS, guild=guild)
+        bid = fake.bot_id(tok)
+        rslug = team.slug(role)
+        personal = team.new_key()
+
+        mgr_bot = discord_api.Bot(mgr["token"])
+        team_ch = mgr["channels"]["team"]
+        mgr_bot.allow(team_ch, bid)
+        if rslug not in mgr["channels"]:
+            mgr["channels"][rslug] = mgr_bot.create_channel(guild, rslug, [mgr["manager"], bid])
+            mgr["keys"][rslug] = [team.new_key()]
+        elif rslug != "team":
+            mgr_bot.allow(mgr["channels"][rslug], bid)
+
+        mgr["members"][bid] = {"name": name, "role": role}
+        mgr.setdefault("personals", {})[bid] = personal
+        mgr["outbox"].append([team_ch, team.pack(mgr["keys"]["team"][0], team_ch, mgr["manager"], team.member_list(mgr))])
+        team.save(mgr)
+        team.sync(mgr)
+
+        return team.make_code(
+            {
+                "t": tok,
+                "g": guild,
+                "b": bid,
+                "m": mgr["manager"],
+                "T": mgr["team"],
+                "n": name,
+                "r": role,
+                "c": {"team": team_ch, rslug: mgr["channels"][rslug]},
+                "k": {"team": list(mgr["keys"]["team"]), rslug: list(mgr["keys"][rslug])},
+                "p": personal,
+            }
+        )
