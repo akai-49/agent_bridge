@@ -1,13 +1,15 @@
 from __future__ import annotations
 import http.client
 import json
+import socket
 import sqlite3
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from relay.relay import make_server, validate_bind
+from relay.relay import RelayHandler, make_server, validate_bind
 
 
 class OpenRelayBase(unittest.TestCase):
@@ -114,6 +116,23 @@ class TestOpenMode(OpenRelayBase):
     def test_oversize_body_413(self):
         st, _ = self.req("POST", "/invite", b"x" * (300 * 1024))
         self.assertEqual(st, 413)
+
+    def test_proxy_hops_pick_client(self):
+        self.server.trust_proxy = 2
+        self.server.invites_per_ip_hour = 1
+        self.assertEqual(self.invite({"X-Forwarded-For": "1.1.1.1, 104.22.0.1"})[0], 200)
+        self.assertEqual(self.invite({"X-Forwarded-For": "2.2.2.2, 104.22.0.1"})[0], 200)  # other user, same proxy
+        self.assertEqual(self.invite({"X-Forwarded-For": "1.1.1.1, 104.22.0.2"})[0], 429)  # same user, other proxy
+        self.assertEqual(self.invite({"X-Forwarded-For": "9.9.9.9, 1.1.1.1, 104.22.0.1"})[0], 429)  # spoofed
+        self.assertEqual(self.invite({"X-Forwarded-For": "3.3.3.3"})[0], 200)  # fewer entries than hops
+
+    def test_stalled_request_is_dropped(self):
+        self.assertEqual(RelayHandler.timeout, 30)  # the patch below would hide a missing default
+        with patch.object(RelayHandler, "timeout", 0.3):
+            with socket.create_connection(("127.0.0.1", self.port), timeout=5) as sock:
+                sock.settimeout(5.0)
+                sock.sendall(b"POST /invite HTTP/1.1\r\nHost: localhost\r\nContent-Length: 50\r\n\r\n")
+                self.assertEqual(sock.recv(1024), b"")
 
 
 class TestKeyStillEnforced(OpenRelayBase):
