@@ -20,6 +20,7 @@ import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # allow running as a script
 from server.http_client import relay_urlopen
+from server.store import utf8_stdio
 from server.wire import a_tag, open_sealed, other, q_tag, seal, sign, verify
 
 ALLOW_EXTENSIONS = frozenset({
@@ -385,9 +386,13 @@ def handle(
         if "capture_output" in sig_params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()):
             runner_kwargs["capture_output"] = True
             runner_kwargs["text"] = True
+            runner_kwargs["encoding"] = "utf-8"
+            runner_kwargs["errors"] = "replace"
     except (ValueError, TypeError):
         runner_kwargs["capture_output"] = True
         runner_kwargs["text"] = True
+        runner_kwargs["encoding"] = "utf-8"
+        runner_kwargs["errors"] = "replace"
 
     try:
         proc = runner(cmd, **runner_kwargs)
@@ -536,6 +541,7 @@ def main(
 
 
 if __name__ == "__main__":
+    utf8_stdio()
     if len(sys.argv) == 3 and sys.argv[1] == "--guard":
         sys.exit(guard_main(sys.argv[2]))
     if len(sys.argv) < 2:

@@ -25,6 +25,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # allow running as a script
 from server import wire
 from server.http_client import relay_urlopen
+from server.store import (
+    WINDOWS,
+    BridgeError,
+    get_home,
+    jread,
+    jwrite,
+    secure_jwrite,
+    utf8_stdio,
+)
 
 SESSION_REJECTED_MSG = (
     "The relay no longer accepts this session (revoked, expired, "
@@ -43,28 +52,6 @@ DENY = [".env*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", ".git", ".ssh", ".a
 MODES = {"read": 1, "write": 2}
 
 
-class BridgeError(Exception):
-    pass
-
-
-def jread(p, default):
-    try:
-        return json.loads(p.read_text())
-    except Exception:
-        return default
-
-
-def jwrite(p, data):
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(data, indent=1))
-    os.replace(tmp, p)
-
-
-def get_home() -> Path:
-    return Path(os.environ.get("BRIDGE_HOME") or Path.home() / ".claude-bridge")
-
-
 def get_net_dir() -> Path:
     key = hashlib.sha1(cwd_path().encode("utf-8")).hexdigest()[:12]
     return get_home() / "net" / key
@@ -72,21 +59,6 @@ def get_net_dir() -> Path:
 
 def get_net_path() -> Path:
     return get_net_dir() / "net.json"
-
-
-def secure_jwrite(p: Path, data: dict) -> None:
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-    fd = os.open(tmp, flags, 0o600)
-    with open(fd, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=1)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, p)
-    try:
-        os.chmod(p, 0o600)
-    except OSError:
-        pass
 
 
 def is_responder_alive(pid: int) -> bool:
@@ -238,7 +210,7 @@ def t_read(peer, path, offset=1, limit=400):
         raise BridgeError("not a file")
     if target.stat().st_size > MAX_READ:
         raise BridgeError(f"file larger than {MAX_READ} bytes")
-    lines = target.read_text(errors="replace").splitlines(keepends=True)
+    lines = target.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
     total = len(lines)
     start = offset - 1
     if total and start >= total:
@@ -320,7 +292,7 @@ def t_write(peer, path, content):
         raise BridgeError(f"content larger than {MAX_WRITE} bytes")
     _, target = resolve(peer, peers, path, "write")
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content)
+    target.write_bytes(content.encode("utf-8"))
     return f"wrote {len(content)} chars to {peer}:{path}"
 
 
@@ -1094,6 +1066,7 @@ def notify():
 
 
 if __name__ == "__main__":
+    utf8_stdio()
     if "--notify" in sys.argv:
         notify()
         sys.exit(0)

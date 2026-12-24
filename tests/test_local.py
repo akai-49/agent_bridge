@@ -126,6 +126,14 @@ class TestLocalTools(unittest.TestCase):
         for name in ("environment.py", "env.py", "setup.cfg", "README.md"):
             self.assertFalse(bridge.denied(name), msg=name)
 
+    def test_write_preserves_utf8_and_lf(self):
+        bridge.jwrite(
+            bridge.GRANTS,
+            [{"owner": "peer", "grantee": "me", "mode": "write", "ts": 0}],
+        )
+        bridge.t_write("peer", "out.txt", "a\nआ\n")
+        self.assertEqual((self.peer / "out.txt").read_bytes(), "a\nआ\n".encode("utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()
