@@ -15,7 +15,7 @@ Local use: in project A: `"bridge whoami"` -> `"grant read to <B>"`. In project 
 ## Windows (experimental)
 The tests run on macOS, Linux, and Windows, but nobody has yet used the plugin on a real Windows laptop.
 
-- `python3 --version` must work in a new terminal before installing the plugin. If it does not, install Python from python.org and accept the offer to add its folder (`%LocalAppData%\Python\bin`) to `PATH`.
+- `python3 --version` must work in a new terminal before installing the plugin. If it does not, install the **Python install manager** from python.org (older standalone installers have no `python3` command) and accept the offer to add its folder (`%LocalAppData%\Python\bin`) to `PATH`.
 - Answering a peer's questions (`bridge_join`, `bridge_serve`) needs Claude Code from the native Windows installer (`claude.exe`, not the npm version) and version `2.1.295` or later. Otherwise the plugin refuses, because it could not guarantee the read-only guard. Asking questions works without this.
 - Files in `%USERPROFILE%\.claude-bridge` are protected by your Windows account, not by file mode `0600`.
 
@@ -64,7 +64,7 @@ By default, Machine B answers questions asked by Machine A. Answering on Machine
 - `--disallowedTools` blocks `Bash`, `Edit`, `Write`, `WebFetch`, `WebSearch`, and `Read`/`Grep`/`Glob` on `/etc/**`, `**/.env*`, `**/.git/**`, `**/.ssh/**`, `**/.aws/**`, `**/*.pem`, `**/*.key`, `**/id_rsa*`, `**/id_ed25519*`, `**/*credential*`, `**/*secret*`, `**/.npmrc`, `**/.*`, `**/.*/**`, `**/*.env`, `**/*.env.*`, `**/*.ini`, `**/*.cfg`, `**/*.conf`, `**/*.properties`, `**/*.tfvars`, `**/*.tfstate*`, `**/*.p12`, `**/*.pfx`, and `**/*.jks`.
 - `--guard` runs on every `Read`, `Grep`, and `Glob` call to confine paths inside the repository root, block `..` traversal, `~`, symlinks escaping the repo, and dotfiles/hidden paths, and restrict `Read` (and `Grep` on existing files) to allowlisted text/code extensions.
 - Relay HTTP redirects are refused so bearer tokens are never forwarded.
-- Execution environment is scrubbed (passes only `PATH`, `HOME`, `USER`, and `LOGNAME`).
+- Execution environment is scrubbed (passes only `PATH`, `HOME`, `USER`, and `LOGNAME`; on Windows it additionally passes the standard Windows folder variables `SYSTEMROOT`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA`, `PATHEXT`, `TEMP`, `TMP`, and `COMSPEC`).
 - Output is scrubbed with automated regex redaction (AWS keys, private keys, `sk-`/`gh*`/`xox*`/`github_pat_` tokens, Google keys, `KEY=` assignments, `name: value` settings, URL passwords, bearer tokens).
 - All requests, questions, answers, and rejections are logged to `~/.claude-bridge/audit.jsonl`.
 

@@ -118,14 +118,27 @@ class TestGuard(unittest.TestCase):
 
         root = Path(self.repo).resolve()
         (root / "src" / "credentials.json").write_text("{}")
+        (root / "src" / "ID_RSA_BACKUP.TXT").write_text("key")
+        (root / "src" / "PROD.ENV.JSON").write_text("{}")
         (root / "Secrets").mkdir()
         (root / "Secrets" / "a.py").write_text("x = 1")
 
         with patch.object(responder, "WINDOWS", True):
-            for bad in ("src/credentials.json", "Secrets/a.py"):
+            for bad in (
+                "src/ID_RSA_BACKUP.TXT",
+                "src/PROD.ENV.JSON",
+                "src/credentials.json",
+                "Secrets/a.py",
+            ):
                 with self.assertRaises(PermissionError, msg=bad):
                     responder.confine(self.repo, bad)
-            for bad in ("src/credentials.json", "Secrets", "Secrets/a.py"):
+            for bad in (
+                "src/ID_RSA_BACKUP.TXT",
+                "src/PROD.ENV.JSON",
+                "src/credentials.json",
+                "Secrets",
+                "Secrets/a.py",
+            ):
                 with self.assertRaises(PermissionError, msg=bad):
                     responder._check_inside(root, bad)
             self.assertEqual(responder.confine(self.repo, "src/a.py"), str(root / "src" / "a.py"))
@@ -136,6 +149,57 @@ class TestGuard(unittest.TestCase):
             self.assertEqual(responder.confine(self.repo, "Secrets/a.py"), str(root / "Secrets" / "a.py"))
             self.assertEqual(responder._check_inside(root, "src/credentials.json"), root / "src" / "credentials.json")
             self.assertEqual(responder._check_inside(root, "Secrets"), root / "Secrets")
+
+    def test_windows_glob_blocks_denied_segments(self):
+        import io
+        sys.path.insert(0, str(ROOT))
+        from server import responder
+
+        with patch.object(responder, "WINDOWS", True), patch("sys.stderr", io.StringIO()):
+            for bad in ("*.PEM", "prod.env.", r"**\.git\**", "*Secret*"):
+                with self.assertRaises(PermissionError, msg=bad):
+                    responder._check_glob(bad)
+                payload = json.dumps({"tool_name": "Glob", "tool_input": {"pattern": bad}})
+                with patch("sys.stdin", io.StringIO(payload)):
+                    self.assertEqual(responder.guard_main(self.repo), 2, bad)
+            for ok in ("**/*.{ts,tsx}", "src/**/*.py"):
+                responder._check_glob(ok)
+                payload = json.dumps({"tool_name": "Glob", "tool_input": {"pattern": ok}})
+                with patch("sys.stdin", io.StringIO(payload)):
+                    self.assertEqual(responder.guard_main(self.repo), 0, ok)
+
+            grep_bad = json.dumps({"tool_name": "Grep", "tool_input": {"pattern": "x", "glob": "*.PEM"}})
+            with patch("sys.stdin", io.StringIO(grep_bad)):
+                self.assertEqual(responder.guard_main(self.repo), 2)
+            grep_ok = json.dumps({"tool_name": "Grep", "tool_input": {"pattern": "*Secret*"}})
+            with patch("sys.stdin", io.StringIO(grep_ok)):
+                self.assertEqual(responder.guard_main(self.repo), 0)
+
+    def test_windows_blocks_device_names(self):
+        sys.path.insert(0, str(ROOT))
+        from server import responder
+
+        root = Path(self.repo).resolve()
+        with patch.object(responder, "WINDOWS", True):
+            for bad in ("src/CON.py", "NUL.txt", "nul"):
+                with self.assertRaises(PermissionError, msg=bad):
+                    responder.confine(self.repo, bad)
+                with self.assertRaises(PermissionError, msg=bad):
+                    responder._check_inside(root, bad)
+            self.assertEqual(responder.confine(self.repo, "console.py"), str(root / "console.py"))
+            self.assertEqual(responder.confine(self.repo, "com10.py"), str(root / "com10.py"))
+            self.assertEqual(responder._check_inside(root, "console.py"), root / "console.py")
+            self.assertEqual(responder._check_inside(root, "com10.py"), root / "com10.py")
+
+    @unittest.skipUnless(os.name == "nt", "Windows junctions")
+    def test_windows_junction_blocked_by_guard(self):
+        outside_dir = Path(self.tmp.name).resolve() / "outside_junc"
+        outside_dir.mkdir()
+        (outside_dir / "secret.txt").write_text("needle")
+        link = Path(self.repo) / "junc"
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside_dir)], check=True)
+        self.assertEqual(guard(self.repo, "Read", file_path="junc/secret.txt"), 2)
+        self.assertEqual(guard(self.repo, "Grep", pattern="needle", path="junc"), 2)
 
     @unittest.skipUnless(os.name == "nt", "Windows paths")
     def test_windows_paths(self):

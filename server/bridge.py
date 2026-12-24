@@ -6,7 +6,6 @@ exchange files and messages, gated by explicit owner->grantee grants.
 State lives in ~/.claude-bridge (override: BRIDGE_HOME).
 """
 from __future__ import annotations
-import fnmatch
 import hashlib
 import json
 import os
@@ -26,14 +25,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # allow running
 from server import responder, wire
 from server.http_client import relay_urlopen
 from server.store import (
+    DENY,
     WINDOWS,
     BridgeError,
+    denied,
     get_home,
     has_win_colon,
+    is_win_device,
     jread,
     jwrite,
     secure_jwrite,
     utf8_stdio,
+    win_system_exe,
 )
 
 SESSION_REJECTED_MSG = (
@@ -46,10 +49,6 @@ HOME = Path(os.environ.get("BRIDGE_HOME") or Path.home() / ".claude-bridge")
 PEERS, GRANTS, INBOX = HOME / "peers.json", HOME / "grants.json", HOME / "inbox"
 MAX_READ = 512 * 1024
 MAX_WRITE = 1024 * 1024
-DENY = [".env*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", ".git", ".ssh", ".aws",
-        "*credential*", "*secret*", "node_modules", "__pycache__", ".venv",
-        ".npmrc", ".netrc", ".pypirc", "*.env", "*.env.*", "*.tfvars*", "*.tfstate*",
-        "*.p12", "*.pfx", "*.jks", ".claude-bridge"]
 MODES = {"read": 1, "write": 2}
 
 
@@ -70,13 +69,14 @@ def is_responder_alive(pid: int) -> bool:
         if WINDOWS:
             res = subprocess.run(
                 [
-                    "powershell",
+                    win_system_exe("WindowsPowerShell", "v1.0", "powershell.exe"),
                     "-NoProfile",
                     "-Command",
                     f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine",
                 ],
                 capture_output=True,
                 text=True,
+                errors="replace",
                 timeout=15,
                 creationflags=0x08000000,  # CREATE_NO_WINDOW
             )
@@ -154,24 +154,20 @@ def need_peer(peers, peer):
         raise BridgeError(f"unknown peer '{peer}'. Known: {sorted(peers)}")
 
 
-def denied(name: str) -> bool:
-    low = name.lower()
-    base = low.split(":", 1)[0].rstrip(". ")
-    return any(fnmatch.fnmatch(low, pat) or fnmatch.fnmatch(base, pat) for pat in DENY)
-
-
 def resolve(owner, peers, rel, need):
     user = me()[0]
     if access(user, owner) < MODES[need]:
         raise BridgeError(f"no '{need}' access to '{owner}'. Ask its owner to grant it.")
     if WINDOWS and has_win_colon(str(rel)):
         raise BridgeError(f"':' is not allowed in '{rel}'")
+    if WINDOWS and any(is_win_device(part) for part in re.split(r"[/\\]", str(rel))):
+        raise BridgeError(f"Windows device name is not allowed in '{rel}'")
     base = Path(peers[owner]["path"]).resolve()
     target = (base / rel).resolve()
     if target != base and base not in target.parents:
         raise BridgeError("path escapes the granted folder")
     for part in target.relative_to(base).parts:
-        if (WINDOWS and ":" in part) or denied(part):
+        if (WINDOWS and (":" in part or is_win_device(part))) or denied(part):
             raise BridgeError(f"'{part}' is blocked by the deny-list")
     return base, target
 
@@ -277,7 +273,21 @@ def t_grep(peer, pattern, subpath="."):
     matches = []
     capped = False
     for root, dirs, files in os.walk(target):
-        dirs[:] = sorted(d for d in dirs if not denied(d) and not (Path(root) / d).is_symlink())
+        kept = []
+        for d in sorted(dirs):
+            if denied(d):
+                continue
+            dp = Path(root) / d
+            if dp.is_symlink():
+                continue
+            try:
+                resolved = dp.resolve()
+            except OSError:
+                continue
+            if base not in resolved.parents:
+                continue
+            kept.append(d)
+        dirs[:] = kept
         for fname in sorted(files):
             if denied(fname):
                 continue
@@ -948,10 +958,21 @@ def t_bridge_net_revoke():
 
     pid = net.get("responder_pid")
     if pid and isinstance(pid, int) and is_responder_alive(pid):
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except OSError:
-            pass
+        if WINDOWS:
+            try:
+                subprocess.run(
+                    [win_system_exe("taskkill.exe"), "/T", "/F", "/PID", str(pid)],
+                    capture_output=True,
+                    timeout=15,
+                    creationflags=0x08000000,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+        else:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
 
     cfg_path = net.get("config_path")
     if cfg_path:

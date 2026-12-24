@@ -1,4 +1,5 @@
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -155,6 +156,46 @@ class TestLocalTools(unittest.TestCase):
                     bridge.resolve("peer", peers, bad, "read")
             base, target = bridge.resolve("peer", peers, "src/a.py", "read")
             self.assertEqual(target, base / "src" / "a.py")
+
+    def test_grep_drops_dir_resolving_outside_base_when_not_symlink(self):
+        outside_dir = self.peer.parent / "outside_dir"
+        outside_dir.mkdir()
+        (outside_dir / "leak.txt").write_text("needle\n")
+        try:
+            os.symlink(outside_dir, self.peer / "junc")
+        except OSError as e:
+            self.skipTest(f"symlinks not supported: {e}")
+        orig_is_symlink = Path.is_symlink
+        with patch.object(
+            Path,
+            "is_symlink",
+            lambda p: False if p.name == "junc" else orig_is_symlink(p),
+        ):
+            self.assertEqual(bridge.t_grep("peer", "needle"), "src/a.py:2: needle = 2")
+
+    @unittest.skipUnless(os.name == "nt", "Windows junctions")
+    def test_windows_junction_refused_in_grep_read_and_ls(self):
+        outside_dir = self.peer.parent / "outside_junc"
+        outside_dir.mkdir()
+        (outside_dir / "leak.txt").write_text("needle\n")
+        link = self.peer / "junc"
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside_dir)], check=True)
+        self.assertEqual(bridge.t_grep("peer", "needle"), "src/a.py:2: needle = 2")
+        with self.assertRaises(bridge.BridgeError):
+            bridge.t_read("peer", "junc/leak.txt")
+        with self.assertRaises(bridge.BridgeError):
+            bridge.t_ls("peer", "junc")
+
+    def test_resolve_blocks_win_devices_when_windows(self):
+        _, peers = bridge.me()
+        (self.peer / "src" / "console.py").write_text("x = 1\n")
+        (self.peer / "com10.py").write_text("x = 1\n")
+        with patch.object(bridge, "WINDOWS", True):
+            for bad in ("src/CON.py", "src\\CON.py", "NUL.txt", "nul"):
+                with self.assertRaises(bridge.BridgeError, msg=bad):
+                    bridge.resolve("peer", peers, bad, "read")
+            for ok in ("src/console.py", "com10.py"):
+                bridge.resolve("peer", peers, ok, "read")
 
 
 if __name__ == "__main__":

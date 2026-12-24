@@ -504,6 +504,14 @@ class TestResponder(unittest.TestCase):
         self.assertEqual(lines[0]["status"], "answered")
         self.assertEqual(lines[0]["qid"], qid)
 
+    def test_get_history_ignores_corrupt_utf8_lines(self):
+        Path(self.audit_path).write_bytes(
+            b"bad \xff line\n"
+            + json.dumps({"status": "answered", "timestamp": 1234.5}).encode("utf-8")
+            + b"\n"
+        )
+        self.assertEqual(responder._get_history(self.cfg), [1234.5])
+
     def test_main_poll_and_answer_roundtrip(self):
         # Start a real in-thread relay server
         relay_db = str(self.repo_root / "relay.db")
@@ -599,7 +607,7 @@ class TestResponderWindowsChecks(unittest.TestCase):
         self.temp_dir.cleanup()
 
     def test_windows_needs_claude_exe(self):
-        with patch.object(responder, "WINDOWS", True), patch("shutil.which", return_value=None):
+        with patch.object(responder, "WINDOWS", True), patch.dict(os.environ, {"PATH": ""}):
             with self.assertRaisesRegex(BridgeError, "claude.exe"):
                 responder.check_can_serve()
 
@@ -607,16 +615,18 @@ class TestResponderWindowsChecks(unittest.TestCase):
         for version, ok in (("2.1.294", False), ("2.1.295", True), ("2.2.0", True), ("garbage", False)):
             done = subprocess.CompletedProcess([], 0, stdout=f"{version} (Claude Code)\n")
             with self.subTest(version), patch.object(responder, "WINDOWS", True), \
-                 patch("shutil.which", return_value="C:\\c\\claude.exe"), \
-                 patch("subprocess.run", return_value=done):
+                 patch.object(responder, "find_claude", return_value="C:\\c\\claude.exe"), \
+                 patch("subprocess.run", return_value=done) as run:
                 if ok:
                     responder.check_can_serve()
                 else:
                     with self.assertRaisesRegex(BridgeError, "2.1.295"):
                         responder.check_can_serve()
+                self.assertEqual(run.call_args[1].get("errors"), "replace")
 
     def test_windows_guard_runs_without_a_shell_and_blocks_on_failure(self):
-        with patch.object(responder, "WINDOWS", True), patch("shutil.which", return_value="C:\\c\\claude.exe"):
+        with patch.object(responder, "WINDOWS", True), \
+             patch.object(responder, "find_claude", return_value="C:\\c\\claude.exe"):
             cmd = responder.build_cmd("q", "C:\\my repo")
         self.assertEqual(cmd[0], "C:\\c\\claude.exe")
         hook = json.loads(cmd[cmd.index("--settings") + 1])["hooks"]["PreToolUse"][0]["hooks"][0]
@@ -642,7 +652,7 @@ class TestResponderWindowsChecks(unittest.TestCase):
         msg = {"qid": "q_win_env", "q": sealed_q, "sig": sig}
 
         with patch.object(responder, "WINDOWS", True), \
-             patch("shutil.which", return_value="C:\\c\\claude.exe"), \
+             patch.object(responder, "find_claude", return_value="C:\\c\\claude.exe"), \
              patch.dict(os.environ, {
                  "SYSTEMROOT": "C:\\Windows",
                  "USERPROFILE": "C:\\Users\\alice",
@@ -659,7 +669,7 @@ class TestResponderWindowsChecks(unittest.TestCase):
         sig = sign(self.e2e_key, q_tag("A"), sealed_q)
         msg = {"qid": "q_missing_claude", "q": sealed_q, "sig": sig}
 
-        with patch.object(responder, "WINDOWS", True), patch("shutil.which", return_value=None):
+        with patch.object(responder, "WINDOWS", True), patch.dict(os.environ, {"PATH": ""}):
             res = handle(msg, self.cfg, runner=lambda *a, **kw: FakeCompletedProcess(stdout="ok"))
 
         self.assertIsNotNone(res)
@@ -668,6 +678,32 @@ class TestResponderWindowsChecks(unittest.TestCase):
         self.assertIn("claude.exe", ans)
         self.assertTrue(ans.startswith("Error: "))
         self.assertTrue(verify(self.e2e_key, a_tag("A", res["qid"]), res["a"], res["sig"]))
+
+    def test_windows_find_claude_ignores_cwd_and_relative_path_entries(self):
+        cwd_dir = self.repo_root / "cwd_dir"
+        rel_dir = cwd_dir / "rel_dir"
+        dir_only = self.repo_root / "dir_only"
+        good_dir = self.repo_root / "good_dir"
+        for d in (cwd_dir, rel_dir, dir_only, good_dir):
+            d.mkdir(parents=True)
+        (cwd_dir / "claude.exe").write_text("fake")
+        (rel_dir / "claude.exe").write_text("fake")
+        (dir_only / "claude.exe").mkdir()
+        (good_dir / "claude.exe").write_text("real")
+
+        orig_cwd = os.getcwd()
+        self.addCleanup(os.chdir, orig_cwd)
+        os.chdir(cwd_dir)
+
+        path_val = os.pathsep.join([".", "", "rel_dir", str(dir_only), f'"{good_dir}"'])
+        with patch.object(responder, "WINDOWS", True), \
+             patch.dict(os.environ, {"PATH": path_val}):
+            self.assertEqual(responder.find_claude(), str(good_dir / "claude.exe"))
+
+        with patch.object(responder, "WINDOWS", True), \
+             patch.dict(os.environ, {"PATH": os.pathsep.join([".", "", "rel_dir"])}):
+            with self.assertRaisesRegex(BridgeError, "claude.exe"):
+                responder.find_claude()
 
 
 if __name__ == "__main__":

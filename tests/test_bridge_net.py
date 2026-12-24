@@ -261,7 +261,9 @@ class TestBridgeNet(unittest.TestCase):
         self.assertTrue(net_b_path.is_file())
 
         kill_mock = MagicMock()
-        with patch("os.kill", kill_mock), patch.object(bridge, "is_responder_alive", return_value=True):
+        with patch.object(bridge, "WINDOWS", False), \
+             patch("os.kill", kill_mock), \
+             patch.object(bridge, "is_responder_alive", return_value=True):
             res = bridge.bridge_net_revoke()
             self.assertIn("revoked", res.lower())
             kill_mock.assert_called_with(99999, signal.SIGTERM)
@@ -573,7 +575,12 @@ class TestBridgeNet(unittest.TestCase):
             with self.subTest(out), patch.object(bridge, "WINDOWS", True), \
                  patch("subprocess.run", return_value=done) as run:
                 self.assertEqual(bridge.is_responder_alive(4321), alive)
-                self.assertEqual(run.call_args[0][0][0], "powershell")
+                exe = run.call_args[0][0][0]
+                self.assertIn("System32", exe)
+                self.assertTrue(exe.endswith("powershell.exe"))
+                if os.name == "nt":
+                    self.assertTrue(Path(exe).is_absolute())
+                self.assertEqual(run.call_args[1].get("errors"), "replace")
 
     def test_windows_responder_starts_without_a_window(self):
         with patch.object(bridge, "WINDOWS", True), patch("subprocess.Popen") as popen:
@@ -589,12 +596,38 @@ class TestBridgeNet(unittest.TestCase):
             "e2e_key": "dummy-key",
             "responder_pid": 99999,
         })
-        with patch.object(bridge, "relay_urlopen", side_effect=OSError("no net")), \
+        with patch.object(bridge, "WINDOWS", False), \
+             patch.object(bridge, "relay_urlopen", side_effect=OSError("no net")), \
              patch.object(bridge, "is_responder_alive", return_value=True), \
              patch("os.kill", side_effect=OSError("access denied")):
             res = bridge.bridge_net_revoke()
         self.assertIn("revoked", res.lower())
         self.assertFalse(bridge.get_net_path().exists())
+
+    def test_windows_net_revoke_uses_taskkill_and_ignores_errors(self):
+        for effect in (None, OSError("denied"), subprocess.TimeoutExpired("taskkill.exe", 15)):
+            with self.subTest(effect=effect):
+                bridge.secure_jwrite(bridge.get_net_path(), {
+                    "role": "B",
+                    "relay_url": self.relay_url,
+                    "session_b": "sess-b-token",
+                    "e2e_key": "dummy-key",
+                    "responder_pid": 99999,
+                })
+                with patch.object(bridge, "WINDOWS", True), \
+                     patch.object(bridge, "relay_urlopen", side_effect=OSError("no net")), \
+                     patch.object(bridge, "is_responder_alive", return_value=True), \
+                     patch("subprocess.run", side_effect=effect) as run:
+                    res = bridge.bridge_net_revoke()
+                self.assertIn("revoked", res.lower())
+                self.assertFalse(bridge.get_net_path().exists())
+                argv = run.call_args[0][0]
+                self.assertIn("System32", argv[0])
+                self.assertTrue(argv[0].endswith("taskkill.exe"))
+                self.assertEqual(argv[1:], ["/T", "/F", "/PID", "99999"])
+                self.assertEqual(run.call_args[1].get("capture_output"), True)
+                self.assertEqual(run.call_args[1].get("timeout"), 15)
+                self.assertEqual(run.call_args[1].get("creationflags"), 0x08000000)
 
 
 if __name__ == "__main__":

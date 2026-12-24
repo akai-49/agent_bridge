@@ -1,6 +1,7 @@
 """Shared UTF-8 file, JSON, and stdio helpers for agent-bridge."""
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import sys
@@ -9,6 +10,34 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 WINDOWS: bool = os.name == "nt"
+
+DENY = [".env*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", ".git", ".ssh", ".aws",
+        "*credential*", "*secret*", "node_modules", "__pycache__", ".venv",
+        ".npmrc", ".netrc", ".pypirc", "*.env", "*.env.*", "*.tfvars*", "*.tfstate*",
+        "*.p12", "*.pfx", "*.jks", ".claude-bridge"]
+
+_WIN_DEVICES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
+
+def denied(name: str) -> bool:
+    low = name.lower()
+    base = low.split(":", 1)[0].rstrip(". ")
+    return any(fnmatch.fnmatch(low, pat) or fnmatch.fnmatch(base, pat) for pat in DENY)
+
+
+def is_win_device(part: str) -> bool:
+    """Return True if part names a reserved Windows DOS device."""
+    head = part.split(":", 1)[0].split(".", 1)[0].rstrip(" ").upper()
+    return head in _WIN_DEVICES
+
+
+def win_system_exe(*parts: str) -> str:
+    """Return the path to an executable in the Windows System32 directory."""
+    return str(Path(os.environ.get("SYSTEMROOT") or r"C:\Windows", "System32", *parts))
 
 
 class BridgeError(Exception):
@@ -42,20 +71,28 @@ def jwrite(p: Path | str, data: Any) -> None:
     p = Path(p)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
-    replace(tmp, p)
+    try:
+        tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        replace(tmp, p)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def secure_jwrite(p: Path, data: dict) -> None:
     p = Path(p)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-    fd = os.open(tmp, flags, 0o600)
-    with open(fd, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=1)
-    os.chmod(tmp, 0o600)
-    replace(tmp, p)
+    try:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        fd = os.open(tmp, flags, 0o600)
+        with open(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=1)
+        os.chmod(tmp, 0o600)
+        replace(tmp, p)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     try:
         os.chmod(p, 0o600)
     except OSError:
@@ -75,4 +112,4 @@ def utf8_stdio() -> None:
     """Reconfigure standard streams to UTF-8 when supported."""
     for stream in (sys.stdin, sys.stdout, sys.stderr):
         if stream is not None and hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8")
+            stream.reconfigure(encoding="utf-8", errors="replace")

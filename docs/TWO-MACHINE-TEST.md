@@ -171,7 +171,7 @@ By default, Machine A asks and Machine B answers. To enable bi-directional Q&A s
 
 ## 6. Teardown
 1. Either side: *"revoke the bridge"* (calls `bridge_net_revoke`; B's responder exits on its own).
-2. `pkill -f responder.py` on B if one lingers.
+2. `pkill -f responder.py` on B if one lingers (on Windows, end `responder.py`'s `python` process in Task Manager if it is still running after `bridge_net_revoke`).
 3. Stop ngrok (`Ctrl-C`) and the relay (`Ctrl-C`).
 4. Optional: delete `~/.claude-bridge` on each machine to wipe state and audit logs.
 

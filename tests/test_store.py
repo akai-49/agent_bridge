@@ -56,6 +56,52 @@ class TestStore(unittest.TestCase):
         self.assertTrue(store.has_win_colon("C:\\repo\\src\\a.py::$DATA"))
         self.assertTrue(store.has_win_colon("C:a.py"))
 
+    def test_deny_and_denied_live_in_store_and_bridge_reexports(self):
+        import server.bridge as bridge
+
+        self.assertIs(bridge.DENY, store.DENY)
+        self.assertIs(bridge.denied, store.denied)
+        self.assertTrue(store.denied("PROD.ENV"))
+        self.assertFalse(store.denied("src.py"))
+
+    def test_is_win_device(self):
+        for bad in (
+            "CON", "con", "CON.py", "NUL.txt", "nul", "PRN", "AUX",
+            "CONIN$", "CONOUT$", "CON .txt", "CON:stream",
+            "COM1", "COM9", "LPT1", "LPT9", "lpt3.log",
+        ):
+            self.assertTrue(store.is_win_device(bad), bad)
+        for ok in ("console.py", "com10.py", "lpt10.txt", "COM0", "LPT0", "a.py", "null.py"):
+            self.assertFalse(store.is_win_device(ok), ok)
+
+    def test_win_system_exe(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SYSTEMROOT", None)
+            ps = store.win_system_exe("WindowsPowerShell", "v1.0", "powershell.exe")
+            self.assertIn("System32", ps)
+            self.assertTrue(ps.endswith("powershell.exe"))
+        with patch.dict(os.environ, {"SYSTEMROOT": r"D:\Win"}):
+            tk = store.win_system_exe("taskkill.exe")
+            self.assertTrue(tk.startswith(r"D:\Win"))
+            self.assertIn("System32", tk)
+            self.assertTrue(tk.endswith("taskkill.exe"))
+
+    def test_jwrite_and_secure_jwrite_delete_tmp_on_replace_failure(self):
+        for fn in (store.jwrite, store.secure_jwrite):
+            with self.subTest(fn=fn.__name__), \
+                 patch("os.replace", side_effect=PermissionError("locked")), \
+                 patch("time.sleep"):
+                with self.assertRaises(PermissionError):
+                    fn(self.p, {"ok": True})
+                self.assertEqual(list(self.p.parent.glob("*.tmp")), [])
+
+    def test_jwrite_and_secure_jwrite_delete_tmp_on_write_failure(self):
+        for fn in (store.jwrite, store.secure_jwrite):
+            with self.subTest(fn=fn.__name__):
+                with self.assertRaises(TypeError):
+                    fn(self.p, {"bad": object()})
+                self.assertEqual(list(self.p.parent.glob("*.tmp")), [])
+
     def test_mcp_server_reads_utf8_input(self):
         # PYTHONIOENCODING simulates a Windows console code page.
         req = {
@@ -73,6 +119,18 @@ class TestStore(unittest.TestCase):
         )
         text = json.loads(p.stdout)["result"]["content"][0]["text"]
         self.assertIn("आशा", text)
+
+    def test_mcp_server_survives_invalid_utf8_byte_on_stdin(self):
+        ping = b'{"jsonrpc": "2.0", "id": 7, "method": "ping"}\n'
+        p = subprocess.run(
+            [sys.executable, str(ROOT / "server/bridge.py")],
+            input=b"\xff\n" + ping,
+            capture_output=True,
+            timeout=10,
+            env={**os.environ, "BRIDGE_HOME": self.tmp.name},
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout), {"jsonrpc": "2.0", "id": 7, "result": {}})
 
 
 if __name__ == "__main__":

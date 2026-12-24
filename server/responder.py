@@ -11,7 +11,6 @@ import os
 from pathlib import Path
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 import time
@@ -21,7 +20,7 @@ import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # allow running as a script
 from server.http_client import relay_urlopen
-from server.store import WINDOWS, BridgeError, has_win_colon, utf8_stdio
+from server.store import WINDOWS, BridgeError, denied, has_win_colon, is_win_device, utf8_stdio
 from server.wire import a_tag, open_sealed, other, q_tag, seal, sign, verify
 
 ALLOW_EXTENSIONS = frozenset({
@@ -68,6 +67,8 @@ def confine(repo_root: str, rel: str) -> str:
         raise PermissionError("Null byte in path is forbidden")
     if WINDOWS and has_win_colon(rel):
         raise PermissionError(f"Colon in relative path is forbidden: {rel}")
+    if WINDOWS and any(is_win_device(part) for part in re.split(r"[/\\]", rel)):
+        raise PermissionError(f"Windows device name is forbidden: {rel}")
 
     rel_norm = rel.replace("\\", "/")
     rel_path = Path(rel_norm)
@@ -101,7 +102,9 @@ def confine(repo_root: str, rel: str) -> str:
             raise PermissionError(f"Hidden or dotfile component '{part}' is forbidden in {rel}")
         if WINDOWS and ":" in part:
             raise PermissionError(f"Colon in path component '{part}' is forbidden in {rel}")
-        if WINDOWS and ("credential" in part.lower() or "secret" in part.lower()):
+        if WINDOWS and is_win_device(part):
+            raise PermissionError(f"Windows device name '{part}' is forbidden in {rel}")
+        if WINDOWS and denied(part):
             raise PermissionError(f"Sensitive path component '{part}' is forbidden in {rel}")
 
     for part in rel_path.parts:
@@ -182,12 +185,19 @@ def find_claude() -> str:
     """Return the Claude CLI executable path."""
     if not WINDOWS:
         return "claude"
-    path = shutil.which("claude.exe")
-    if not path:
-        raise BridgeError(
-            "claude.exe not found; install Claude Code with the native Windows installer."
-        )
-    return path
+    for raw in os.environ.get("PATH", "").split(os.pathsep):
+        entry = raw.strip('"')
+        if not entry:
+            continue
+        p = Path(entry)
+        if not p.is_absolute():
+            continue
+        candidate = p / "claude.exe"
+        if candidate.is_file():
+            return str(candidate)
+    raise BridgeError(
+        "claude.exe not found; install Claude Code with the native Windows installer."
+    )
 
 
 def check_can_serve() -> None:
@@ -200,6 +210,7 @@ def check_can_serve() -> None:
             [claude, "--version"],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=15,
             creationflags=0x08000000,  # CREATE_NO_WINDOW
         )
@@ -280,6 +291,8 @@ def _check_inside(root: Path, v: str) -> Path:
         raise PermissionError(f"path outside repo: {v}")
     if WINDOWS and has_win_colon(v):
         raise PermissionError(f"colon in path is forbidden: {v}")
+    if WINDOWS and any(is_win_device(part) for part in re.split(r"[/\\]", v)):
+        raise PermissionError(f"Windows device name is forbidden: {v}")
     p = Path(v)
     try:
         resolved = (p if p.is_absolute() else root / p).resolve()
@@ -290,9 +303,20 @@ def _check_inside(root: Path, v: str) -> Path:
         raise PermissionError(f"hidden path blocked: {v}")
     if WINDOWS and any(":" in part for part in rel.parts):
         raise PermissionError(f"colon in path is forbidden: {v}")
-    if WINDOWS and any("credential" in part.lower() or "secret" in part.lower() for part in rel.parts):
+    if WINDOWS and any(is_win_device(part) for part in rel.parts):
+        raise PermissionError(f"Windows device name blocked: {v}")
+    if WINDOWS and any(denied(part) for part in rel.parts):
         raise PermissionError(f"sensitive path blocked: {v}")
     return resolved
+
+
+def _check_glob(v: str) -> None:
+    """Raise PermissionError if glob pattern escapes repo or (on Windows) matches a denied segment."""
+    parts = re.split(r"[/\\{},]", v)
+    if any(p.strip() == ".." for p in parts) or re.search(r"(^|[{,])\s*([/~\\]|[A-Za-z]:)", v):
+        raise PermissionError(f"glob escapes repo: {v}")
+    if WINDOWS and any(denied(p.strip()) for p in parts if p.strip()):
+        raise PermissionError(f"glob matches denied pattern: {v}")
 
 
 def guard_main(repo_root: str) -> int:
@@ -309,9 +333,7 @@ def guard_main(repo_root: str) -> int:
             if tool == "Grep" and resolved.is_file():
                 confine(repo_root, p_str)
         for key in ("glob", "pattern") if tool == "Glob" else ("glob",):
-            v = str(ti.get(key) or "")
-            if any(p.strip() == ".." for p in re.split(r"[/\\{},]", v)) or re.search(r"(^|[{,])\s*([/~\\]|[A-Za-z]:)", v):
-                raise PermissionError(f"glob escapes repo: {v}")
+            _check_glob(str(ti.get(key) or ""))
     except Exception as e:
         sys.stderr.write(f"blocked by agent-bridge guard: {e}\n")
         return 2
@@ -340,7 +362,7 @@ def _get_history(cfg: Cfg) -> list[float]:
     history: list[float] = []
     if os.path.exists(cfg.audit_path):
         try:
-            with open(cfg.audit_path, "r", encoding="utf-8") as f:
+            with open(cfg.audit_path, "r", encoding="utf-8", errors="replace") as f:
                 for line in f:
                     line = line.strip()
                     if not line:
