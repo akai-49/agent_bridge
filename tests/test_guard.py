@@ -1,5 +1,6 @@
 import json, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = str(ROOT / "server" / "responder.py")
@@ -82,6 +83,35 @@ class TestGuard(unittest.TestCase):
             self.assertEqual(guard(self.repo, "Glob", pattern=pat), 2, pat)
         for pat in ("**/*.{ts,tsx}", "src/**/*.py"):
             self.assertEqual(guard(self.repo, "Glob", pattern=pat), 0, pat)
+
+    def test_glob_blocks_drive_letters(self):
+        for pat in ("C:/Users/**", "c:\\Users\\*", "{D:/x,*.py}"):
+            self.assertEqual(guard(self.repo, "Glob", pattern=pat), 2, pat)
+
+    def test_windows_colon_rules_when_patched(self):
+        sys.path.insert(0, str(ROOT))
+        from server import responder
+
+        root = Path(self.repo).resolve()
+        with patch.object(responder, "WINDOWS", True):
+            for bad in ("src/a.py::$DATA", "src\\a.py:stream", "C:a.py"):
+                with self.assertRaises(PermissionError, msg=bad):
+                    responder.confine(self.repo, bad)
+                with self.assertRaises(PermissionError, msg=bad):
+                    responder._check_inside(root, bad)
+            self.assertEqual(responder.confine(self.repo, "src/a.py"), str(root / "src" / "a.py"))
+            self.assertEqual(responder._check_inside(root, "src/a.py"), root / "src" / "a.py")
+            self.assertFalse(responder._has_win_colon("C:\\repo\\src\\a.py"))
+            self.assertFalse(responder._has_win_colon("c:/repo/src/a.py"))
+            self.assertTrue(responder._has_win_colon("C:\\repo\\src\\a.py::$DATA"))
+
+    @unittest.skipUnless(os.name == "nt", "Windows paths")
+    def test_windows_paths(self):
+        win = self.repo.replace("/", "\\")
+        self.assertEqual(guard(self.repo, "Read", file_path=win + "\\src\\a.py"), 0)
+        self.assertEqual(guard(self.repo, "Read", file_path=win.upper() + "\\SRC\\A.PY"), 0)
+        self.assertEqual(guard(self.repo, "Read", file_path="C:\\Windows\\win.ini"), 2)
+        self.assertEqual(guard(self.repo, "Read", file_path=win + "\\src\\a.py::$DATA"), 2)
 
 
 if __name__ == "__main__":

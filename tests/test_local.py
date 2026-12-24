@@ -134,6 +134,31 @@ class TestLocalTools(unittest.TestCase):
         bridge.t_write("peer", "out.txt", "a\nआ\n")
         self.assertEqual((self.peer / "out.txt").read_bytes(), "a\nआ\n".encode("utf-8"))
 
+    def test_denied_ignores_windows_name_tricks(self):
+        for name in ("x.pem.", "x.pem ", "PROD.ENV", "prod.env::$DATA", "id_rsa. ."):
+            self.assertTrue(bridge.denied(name), name)
+        self.assertFalse(bridge.denied("notes.md"))
+
+    def test_listing_and_search_use_forward_slashes(self):
+        self.assertIn("src/a.py", bridge.t_ls("peer", "src"))
+        self.assertIn("src/a.py:2:", bridge.t_grep("peer", "needle"))
+
+    def test_resolve_blocks_colon_when_windows(self):
+        _, peers = bridge.me()
+        with patch.object(bridge, "WINDOWS", True):
+            for bad in ("src/a.py::$DATA", "src\\a.py:stream", "C:a.py"):
+                with self.assertRaises(bridge.BridgeError, msg=bad):
+                    bridge.resolve("peer", peers, bad, "read")
+            base, target = bridge.resolve("peer", peers, "src/a.py", "read")
+            self.assertEqual(target, base / "src" / "a.py")
+
+    def test_win_colon_helper_allows_drive_prefix(self):
+        self.assertFalse(bridge._has_win_colon("C:\\repo\\src\\a.py"))
+        self.assertFalse(bridge._has_win_colon("c:/repo/src/a.py"))
+        self.assertTrue(bridge._has_win_colon("src/a.py::$DATA"))
+        self.assertTrue(bridge._has_win_colon("C:\\repo\\src\\a.py::$DATA"))
+        self.assertTrue(bridge._has_win_colon("C:a.py"))
+
 
 if __name__ == "__main__":
     unittest.main()

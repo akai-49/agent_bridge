@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import inspect
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import shlex
 import subprocess
@@ -20,7 +20,7 @@ import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # allow running as a script
 from server.http_client import relay_urlopen
-from server.store import utf8_stdio
+from server.store import WINDOWS, utf8_stdio
 from server.wire import a_tag, open_sealed, other, q_tag, seal, sign, verify
 
 ALLOW_EXTENSIONS = frozenset({
@@ -49,6 +49,15 @@ class Cfg:
             self.session_b = self.session
 
 
+def _has_win_colon(raw: str) -> bool:
+    """Return True if raw contains ':' in any part outside a drive-letter root."""
+    p = PureWindowsPath(raw)
+    parts = p.parts
+    if p.is_absolute() and len(p.drive) == 2 and p.drive[0].isalpha() and p.drive[1] == ":":
+        parts = parts[1:]
+    return any(":" in part for part in parts)
+
+
 def confine(repo_root: str, rel: str) -> str:
     """Confine a relative path to repo_root.
 
@@ -65,6 +74,8 @@ def confine(repo_root: str, rel: str) -> str:
         raise PermissionError("Path cannot be empty")
     if "\0" in rel:
         raise PermissionError("Null byte in path is forbidden")
+    if WINDOWS and _has_win_colon(rel):
+        raise PermissionError(f"Colon in relative path is forbidden: {rel}")
 
     rel_norm = rel.replace("\\", "/")
     rel_path = Path(rel_norm)
@@ -96,6 +107,8 @@ def confine(repo_root: str, rel: str) -> str:
     for part in cand_rel.parts:
         if part.startswith("."):
             raise PermissionError(f"Hidden or dotfile component '{part}' is forbidden in {rel}")
+        if WINDOWS and ":" in part:
+            raise PermissionError(f"Colon in path component '{part}' is forbidden in {rel}")
 
     for part in rel_path.parts:
         if part.startswith(".") and part != ".":
@@ -216,6 +229,8 @@ def _check_inside(root: Path, v: str) -> Path:
     """Raise PermissionError unless v (dir or file) resolves inside root without hidden parts."""
     if v.startswith("~"):
         raise PermissionError(f"path outside repo: {v}")
+    if WINDOWS and _has_win_colon(v):
+        raise PermissionError(f"colon in path is forbidden: {v}")
     p = Path(v)
     try:
         resolved = (p if p.is_absolute() else root / p).resolve()
@@ -224,6 +239,8 @@ def _check_inside(root: Path, v: str) -> Path:
         raise PermissionError(f"path outside repo: {v}") from None
     if any(part.startswith(".") for part in rel.parts):
         raise PermissionError(f"hidden path blocked: {v}")
+    if WINDOWS and any(":" in part for part in rel.parts):
+        raise PermissionError(f"colon in path is forbidden: {v}")
     return resolved
 
 
@@ -242,7 +259,7 @@ def guard_main(repo_root: str) -> int:
                 confine(repo_root, p_str)
         for key in ("glob", "pattern") if tool == "Glob" else ("glob",):
             v = str(ti.get(key) or "")
-            if any(p.strip() == ".." for p in re.split(r"[/\\{},]", v)) or re.search(r"(^|[{,])\s*[/~\\]", v):
+            if any(p.strip() == ".." for p in re.split(r"[/\\{},]", v)) or re.search(r"(^|[{,])\s*([/~\\]|[A-Za-z]:)", v):
                 raise PermissionError(f"glob escapes repo: {v}")
     except Exception as e:
         sys.stderr.write(f"blocked by agent-bridge guard: {e}\n")

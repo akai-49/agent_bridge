@@ -20,7 +20,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # allow running as a script
 from server import wire
@@ -132,21 +132,33 @@ def need_peer(peers, peer):
         raise BridgeError(f"unknown peer '{peer}'. Known: {sorted(peers)}")
 
 
+def _has_win_colon(raw: str) -> bool:
+    """Return True if raw contains ':' in any part outside a drive-letter root."""
+    p = PureWindowsPath(raw)
+    parts = p.parts
+    if p.is_absolute() and len(p.drive) == 2 and p.drive[0].isalpha() and p.drive[1] == ":":
+        parts = parts[1:]
+    return any(":" in part for part in parts)
+
+
 def denied(name: str) -> bool:
     low = name.lower()
-    return any(fnmatch.fnmatch(low, pat) for pat in DENY)
+    base = low.split(":", 1)[0].rstrip(". ")
+    return any(fnmatch.fnmatch(low, pat) or fnmatch.fnmatch(base, pat) for pat in DENY)
 
 
 def resolve(owner, peers, rel, need):
     user = me()[0]
     if access(user, owner) < MODES[need]:
         raise BridgeError(f"no '{need}' access to '{owner}'. Ask its owner to grant it.")
+    if WINDOWS and _has_win_colon(str(rel)):
+        raise BridgeError(f"':' is not allowed in '{rel}'")
     base = Path(peers[owner]["path"]).resolve()
     target = (base / rel).resolve()
     if target != base and base not in target.parents:
         raise BridgeError("path escapes the granted folder")
     for part in target.relative_to(base).parts:
-        if denied(part):
+        if (WINDOWS and ":" in part) or denied(part):
             raise BridgeError(f"'{part}' is blocked by the deny-list")
     return base, target
 
@@ -192,7 +204,7 @@ def t_ls(peer, subpath="."):
     if not target.is_dir():
         raise BridgeError("not a directory")
     entries = [p for p in sorted(target.iterdir()) if not denied(p.name)]
-    out = [str(p.relative_to(base)) + ("/" if p.is_dir() else "") for p in entries[:500]]
+    out = [p.relative_to(base).as_posix() + ("/" if p.is_dir() else "") for p in entries[:500]]
     if len(entries) > 500:
         out.append(f"... ({len(entries) - 500} more entries)")
     return "\n".join(out)
@@ -267,7 +279,7 @@ def t_grep(peer, pattern, subpath="."):
                 continue
             if b"\x00" in raw:
                 continue
-            rel = str(p.relative_to(base))
+            rel = p.relative_to(base).as_posix()
             for lineno, line in enumerate(raw.decode("utf-8", errors="replace").splitlines(), 1):
                 if rx.search(line):
                     matches.append(f"{rel}:{lineno}: {line[:200]}")
