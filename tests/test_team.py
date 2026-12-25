@@ -576,6 +576,162 @@ class TestTeamUnit(unittest.TestCase):
         self.assertEqual(state["inbox"][0]["role"], "Developer")
         self.assertNotIn("20", state["members"])
 
+    def _removal_base_state(self) -> dict:
+        return {
+            "v": 1,
+            "team": "Acme",
+            "guild": "1",
+            "manager": "10",
+            "token": "tok_asha",
+            "me": {"id": "30", "name": "Asha", "role": "Developer"},
+            "personal": "p_asha",
+            "channels": {"team": "100", "developer": "200"},
+            "keys": {"team": ["kt1"], "developer": ["kd1"]},
+            "members": {
+                "10": {"name": "Meera", "role": "Manager"},
+                "20": {"name": "Ravi", "role": "Developer"},
+                "30": {"name": "Asha", "role": "Developer"},
+            },
+            "cursors": {},
+            "listed": True,
+            "inbox": [],
+            "outbox": [],
+            "skipped": 0,
+            "synced_at": 0,
+            "seen": [],
+        }
+
+    def test_process_messages_removed_role_before_and_after_list(self) -> None:
+        list_without_ravi = team.pack(
+            "kt1",
+            "100",
+            "10",
+            {
+                "k": "members",
+                "team": "Acme",
+                "members": {
+                    "10": {"name": "Meera", "role": "Manager"},
+                    "30": {"name": "Asha", "role": "Developer"},
+                },
+            },
+        )
+        ravi_before = team.pack("kd1", "200", "20", {"k": "msg", "to": "developer", "text": "before removal"})
+        ravi_after = team.pack("kd1", "200", "20", {"k": "msg", "to": "developer", "text": "after removal"})
+
+        # (a) role message id 50 arrives after list id 60 without Ravi
+        state_a = self._removal_base_state()
+        team._process_messages(state_a, "100", "team", [{"id": "60", "author": "10", "text": list_without_ravi, "ts": 100}])
+        self.assertEqual(state_a["removed"], {"20": {"name": "Ravi", "role": "Developer", "before": "60"}})
+        team._process_messages(state_a, "200", "developer", [{"id": "50", "author": "20", "text": ravi_before, "ts": 90}])
+        self.assertEqual(len(state_a["inbox"]), 1)
+        self.assertEqual(state_a["inbox"][0]["from"], "Ravi")
+        self.assertEqual(state_a["inbox"][0]["role"], "Developer")
+        self.assertEqual(state_a["inbox"][0]["text"], "before removal")
+        self.assertEqual(state_a["skipped"], 0)
+
+        # (b) role message id 62 is ignored, inbox empty, skipped unchanged
+        state_b = self._removal_base_state()
+        team._process_messages(state_b, "100", "team", [{"id": "60", "author": "10", "text": list_without_ravi, "ts": 100}])
+        team._process_messages(state_b, "200", "developer", [{"id": "62", "author": "20", "text": ravi_after, "ts": 110}])
+        self.assertEqual(state_b["inbox"], [])
+        self.assertEqual(state_b["skipped"], 0)
+
+    def test_process_messages_removed_survives_json_roundtrip(self) -> None:
+        list_without_ravi = team.pack(
+            "kt1",
+            "100",
+            "10",
+            {
+                "k": "members",
+                "team": "Acme",
+                "members": {
+                    "10": {"name": "Meera", "role": "Manager"},
+                    "30": {"name": "Asha", "role": "Developer"},
+                },
+            },
+        )
+        ravi_before = team.pack("kd1", "200", "20", {"k": "msg", "to": "developer", "text": "across syncs"})
+
+        state = self._removal_base_state()
+        team._process_messages(state, "100", "team", [{"id": "60", "author": "10", "text": list_without_ravi, "ts": 100}])
+        reloaded = json.loads(json.dumps(state))
+        team._process_messages(reloaded, "200", "developer", [{"id": "50", "author": "20", "text": ravi_before, "ts": 90}])
+        self.assertEqual(len(reloaded["inbox"]), 1)
+        self.assertEqual(reloaded["inbox"][0]["from"], "Ravi")
+        self.assertEqual(reloaded["inbox"][0]["role"], "Developer")
+        self.assertEqual(reloaded["inbox"][0]["text"], "across syncs")
+
+    def test_process_messages_removed_ignored_in_team_channel(self) -> None:
+        list_without_ravi = team.pack(
+            "kt1",
+            "100",
+            "10",
+            {
+                "k": "members",
+                "team": "Acme",
+                "members": {
+                    "10": {"name": "Meera", "role": "Manager"},
+                    "30": {"name": "Asha", "role": "Developer"},
+                },
+            },
+        )
+        ravi_team_msg = team.pack("kt1", "100", "20", {"k": "msg", "to": "everyone", "text": "team msg"})
+
+        state = self._removal_base_state()
+        team._process_messages(state, "100", "team", [{"id": "60", "author": "10", "text": list_without_ravi, "ts": 100}])
+        team._process_messages(state, "100", "team", [{"id": "50", "author": "20", "text": ravi_team_msg, "ts": 90}])
+        self.assertEqual(state["inbox"], [])
+        self.assertEqual(state["skipped"], 0)
+
+    def test_process_messages_relisted_member_cleared_from_removed(self) -> None:
+        list_without_ravi = team.pack(
+            "kt1",
+            "100",
+            "10",
+            {
+                "k": "members",
+                "team": "Acme",
+                "members": {
+                    "10": {"name": "Meera", "role": "Manager"},
+                    "30": {"name": "Asha", "role": "Developer"},
+                },
+            },
+        )
+        list_with_ravi = team.pack(
+            "kt1",
+            "100",
+            "10",
+            {
+                "k": "members",
+                "team": "Acme",
+                "members": {
+                    "10": {"name": "Meera", "role": "Manager"},
+                    "20": {"name": "Ravi", "role": "Developer"},
+                    "30": {"name": "Asha", "role": "Developer"},
+                },
+            },
+        )
+        ravi_new = team.pack("kd1", "200", "20", {"k": "msg", "to": "developer", "text": "i am back"})
+
+        state = self._removal_base_state()
+        team._process_messages(state, "100", "team", [{"id": "60", "author": "10", "text": list_without_ravi, "ts": 100}])
+        self.assertIn("20", state["removed"])
+        team._process_messages(state, "100", "team", [{"id": "70", "author": "10", "text": list_with_ravi, "ts": 110}])
+        self.assertNotIn("20", state["removed"])
+        team._process_messages(state, "200", "developer", [{"id": "75", "author": "20", "text": ravi_new, "ts": 120}])
+        self.assertEqual([m["text"] for m in state["inbox"]], ["i am back"])
+        self.assertEqual(state["skipped"], 0)
+
+    def test_process_messages_never_member_ignored(self) -> None:
+        stranger_team = team.pack("kt1", "100", "99", {"k": "msg", "to": "everyone", "text": "stranger team"})
+        stranger_role = team.pack("kd1", "200", "99", {"k": "msg", "to": "developer", "text": "stranger role"})
+
+        state = self._removal_base_state()
+        team._process_messages(state, "100", "team", [{"id": "50", "author": "99", "text": stranger_team, "ts": 90}])
+        team._process_messages(state, "200", "developer", [{"id": "51", "author": "99", "text": stranger_role, "ts": 91}])
+        self.assertEqual(state["inbox"], [])
+        self.assertEqual(state["skipped"], 0)
+
 
 class TestTeamFake(unittest.TestCase):
     """Integration tests for server/team.py against FakeDiscord."""

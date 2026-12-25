@@ -167,7 +167,10 @@ class Bot:
             raise DiscordError(0, "Discord took too long to answer.") from None
 
         def _req_timeout() -> float:
-            return max(0.05, min(timeout, eff - time.monotonic()))
+            rem = eff - time.monotonic()
+            if rem <= 0:
+                raise DiscordError(0, "Discord took too long to answer.")
+            return max(0.05, min(timeout, rem))
 
         backoffs = tuple(b for b in _RETRY_BACKOFFS if b + 0.25 < remaining)
 

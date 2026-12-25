@@ -671,5 +671,36 @@ class TestDiscordApiUnit(unittest.TestCase):
                 self.assertEqual(len(timeouts), 2)
                 self.assertLessEqual(clock[0], 101.05)
 
+    def test_retry_aborts_if_sleep_overshoots_deadline(self) -> None:
+        for path in ("request", "attachment"):
+            with self.subTest(path=path):
+                clock = [100.0]
+                timeouts: list[float] = []
+
+                def advance(seconds: float) -> None:
+                    clock[0] += seconds
+
+                def slow_sleep(seconds: float) -> None:
+                    clock[0] += seconds + 0.6
+
+                class FailOnceOpener:
+                    def open(self, req, timeout=None):
+                        timeouts.append(timeout)
+                        advance(0.1)
+                        raise _http_error(503)
+
+                bot = Bot("t")
+                with patch.object(http_client, "_OPENER", FailOnceOpener()), \
+                        patch("time.monotonic", lambda: clock[0]), patch("time.sleep", slow_sleep):
+                    if path == "request":
+                        bot.deadline = 101.0
+                        with self.assertRaises(DiscordError) as ctx:
+                            bot.me()
+                        self.assertEqual(ctx.exception.status, 0)
+                    else:
+                        att = {"url": "https://cdn.discordapp.com/a/1.txt", "size": 5}
+                        self.assertEqual(bot._download_attachment(att, 101.0), (None, False))
+                self.assertEqual(len(timeouts), 1)
+
 if __name__ == "__main__":
     unittest.main()

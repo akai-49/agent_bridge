@@ -296,6 +296,17 @@ def _apply_keys(state: dict, body: dict, my_role_slug: str) -> bool:
     return True
 
 
+def _author(state: dict, msg: dict, channel_slug: str) -> dict | None:
+    entry = state["members"].get(msg["author"])
+    if entry is not None:
+        return entry
+    if channel_slug != "team":
+        entry = state.get("removed", {}).get(msg["author"])
+        if entry is not None and int(msg["id"]) < int(entry["before"]):
+            return entry
+    return None
+
+
 def _apply_msg(
     state: dict,
     msg: dict,
@@ -304,7 +315,7 @@ def _apply_msg(
     my_id: str,
     mgr_id: str,
     my_role_slug: str,
-    fallback_members: dict[str, dict[str, str]] | None = None,
+    channel_slug: str,
 ) -> bool:
     to = body.get("to")
     text = body.get("text")
@@ -313,9 +324,7 @@ def _apply_msg(
     if not text or len(text) > _MAX_MSG_CHARS:
         return False
 
-    sender = state["members"].get(msg["author"])
-    if sender is None and fallback_members is not None:
-        sender = fallback_members.get(msg["author"])
+    sender = _author(state, msg, channel_slug)
     if sender is None:
         return True
 
@@ -354,7 +363,6 @@ def _process_messages(
     channel_id: str,
     channel_slug: str,
     msgs: list[dict],
-    fallback_members: dict[str, dict[str, str]] | None = None,
 ) -> None:
     my_id = state["me"]["id"]
     mgr_id = state["manager"]
@@ -384,9 +392,7 @@ def _process_messages(
             continue
 
         if text.startswith("ab1."):
-            if author != mgr_id and author not in state["members"] and not (
-                fallback_members is not None and author in fallback_members
-            ):
+            if author != mgr_id and _author(state, msg, channel_slug) is None:
                 continue
             body = unpack(state["keys"].get(channel_slug, []), channel_id, author, text)
             if body is None:
@@ -394,10 +400,24 @@ def _process_messages(
                 continue
             kind = body.get("k")
             if kind == "members":
-                if author == mgr_id and not _apply_members(state, body, my_id, mgr_id):
-                    _bump_skipped(state)
+                if author == mgr_id:
+                    old_members = state.get("members", {})
+                    if _apply_members(state, body, my_id, mgr_id):
+                        new_members = state["members"]
+                        for bid, info in old_members.items():
+                            if bid not in new_members:
+                                state.setdefault("removed", {})[bid] = {
+                                    "name": info["name"],
+                                    "role": info["role"],
+                                    "before": str(msg["id"]),
+                                }
+                        if "removed" in state:
+                            for bid in new_members:
+                                state["removed"].pop(bid, None)
+                    else:
+                        _bump_skipped(state)
             elif kind == "msg":
-                if not _apply_msg(state, msg, text, body, my_id, mgr_id, my_role_slug, fallback_members):
+                if not _apply_msg(state, msg, text, body, my_id, mgr_id, my_role_slug, channel_slug):
                     _bump_skipped(state)
             else:
                 _bump_skipped(state)
@@ -475,13 +495,12 @@ def sync(state: dict, timeout: float = 20.0, deadline: float | None = None) -> N
     if not team_complete and not team_msgs:
         raise discord_api.DiscordError(0, "Discord took too long to answer.")
 
-    prev_members = dict(state.get("members", {}))
     _process_messages(state, team_ch, "team", team_msgs)
     if team_msgs:
         cursors[team_ch] = team_msgs[-1]["id"]
 
     if team_complete and not role_failed and role_ch and role_ch != team_ch:
-        _process_messages(state, role_ch, my_role_slug, role_msgs, fallback_members=prev_members)
+        _process_messages(state, role_ch, my_role_slug, role_msgs)
         if role_msgs:
             cursors[role_ch] = role_msgs[-1]["id"]
         state["inbox"].sort(key=lambda m: int(m["id"]))  # time order across both channels
