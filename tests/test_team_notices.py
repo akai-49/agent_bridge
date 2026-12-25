@@ -48,11 +48,14 @@ class _MockBot:
 
 
 class _BrokenStdout:
+    def __init__(self, exc: type[OSError] = BrokenPipeError) -> None:
+        self.exc = exc
+
     def write(self, s: str) -> int:
-        raise BrokenPipeError("broken pipe")
+        raise self.exc("broken pipe")
 
     def flush(self) -> None:
-        raise BrokenPipeError("broken pipe")
+        raise self.exc("broken pipe")
 
 
 class TestTeamNoticesUnit(unittest.TestCase):
@@ -435,6 +438,52 @@ class TestTeamNoticesUnit(unittest.TestCase):
             self.assertTrue(buf3.getvalue().startswith("[agent-bridge] "))
             self.assertEqual(len(buf3.getvalue().splitlines()), 1)
 
+    def test_watch_sync_timeout_below_lock_timeout(self) -> None:
+        self.assertEqual(team._WATCH_SYNC_TIMEOUT, 6.0)
+        self.assertLess(team._WATCH_SYNC_TIMEOUT, 10.0)
+
+    def test_watch_role_403_still_announces_team_message(self) -> None:
+        st = self._state(synced_at=0)
+        sealed = team.pack("kt1", "100", "30", {"k": "msg", "to": "20", "text": "team hello"})
+
+        def fetch_fn(ch: str, after: str, dl: float):
+            if ch == "200":
+                raise DiscordError(403, "role channel gone")
+            return [{"id": "55", "author": "30", "text": sealed, "ts": 100}], True
+
+        rounds = {"n": 0}
+
+        def sleep_once(secs: float) -> None:
+            rounds["n"] += 1
+            if rounds["n"] > 1:
+                raise _StopWatch()
+
+        with acting_as(self.tmp):
+            team.save(st)
+            buf = io.StringIO()
+            with patch.object(discord_api, "Bot", return_value=_MockBot(fetch_fn=fetch_fn)), \
+                 contextlib.redirect_stdout(buf):
+                with self.assertRaises(_StopWatch):
+                    team.watch(sleep=sleep_once)
+            self.assertIn("Asha (Tester) sent you a message", buf.getvalue())
+            saved = team.load()
+            assert saved is not None
+            self.assertGreater(saved.get("tried_at", 0), 0)
+            self.assertTrue(saved["inbox"][0]["noticed"])
+
+    def test_watch_print_oserror_does_not_mark_noticed(self) -> None:
+        st = self._state(
+            inbox=[{"id": "1", "from": "Asha", "role": "Tester", "to": "20", "text": "keep", "ts": 1, "noticed": False}],
+            synced_at=int(time.time()),
+        )
+        with acting_as(self.tmp):
+            team.save(st)
+            with patch("sys.stdout", _BrokenStdout(OSError)):
+                team.watch(sleep=lambda s: None)
+            saved = team.load()
+            assert saved is not None
+            self.assertIs(saved["inbox"][0]["noticed"], False)
+
     def test_sdk_entrypoint_noop_and_mcp_unaffected(self) -> None:
         st = self._state(
             inbox=[{"id": "1", "from": "Asha", "role": "Tester", "to": "20", "text": "keep", "ts": 1, "noticed": False}],
@@ -633,14 +682,14 @@ class TestTeamNoticesFake(unittest.TestCase):
             st = team.load()
             assert st is not None
             team_ch = st["channels"]["team"]
-            self.fake.delay_next("GET", f"/channels/{team_ch}/messages", 0.5)
+            self.fake.delay_next("GET", f"/channels/{team_ch}/messages", 2.0)
             buf = io.StringIO()
             t0 = time.monotonic()
             with patch.object(team, "_SESSION_SYNC_TIMEOUT", 0.15), contextlib.redirect_stdout(buf):
                 rc = team.main(["session-start"])
             elapsed = time.monotonic() - t0
             self.assertEqual(rc, 0)
-            self.assertLess(elapsed, 2.0)
+            self.assertLess(elapsed, 1.2)
             data = json.loads(buf.getvalue())
             expected_offline = "[Acme] Could not reach Discord. Messages will appear when the connection is back."
             self.assertEqual(data["systemMessage"], expected_offline)
@@ -652,11 +701,11 @@ class TestTeamNoticesFake(unittest.TestCase):
             st = team.load()
             assert st is not None
             team_ch = st["channels"]["team"]
-            self.fake.delay_next("GET", f"/channels/{team_ch}/messages", 0.6)
+            self.fake.delay_next("GET", f"/channels/{team_ch}/messages", 2.0)
             t0 = time.monotonic()
             with patch.object(team, "_PROMPT_SYNC_TIMEOUT", 0.15):
                 team.prompt_notice()
-            self.assertLess(time.monotonic() - t0, 2.0)
+            self.assertLess(time.monotonic() - t0, 1.2)
 
     def test_watch_announces_a_new_message(self) -> None:
         rounds = {"n": 0}

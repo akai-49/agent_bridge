@@ -10,6 +10,7 @@ from unittest.mock import patch
 import urllib.error
 
 import server.discord_api as discord_api
+import server.http_client as http_client
 from server.discord_api import (
     MANAGER_PERMS,
     MEMBER_PERMS,
@@ -331,7 +332,8 @@ class TestDiscordApiUnit(unittest.TestCase):
         seen_calls: list[tuple[float, tuple[float, ...]]] = []
 
         def fake_open(req, timeout=0, backoffs=(), sleep_fn=time.sleep):
-            seen_calls.append((timeout, tuple(backoffs)))
+            t = timeout() if callable(timeout) else timeout
+            seen_calls.append((t, tuple(backoffs)))
             return _FakeHTTPResponse(b'{"id": "1"}')
 
         with patch("server.discord_api.relay_urlopen", side_effect=fake_open):
@@ -613,6 +615,72 @@ class TestDiscordApiUnit(unittest.TestCase):
             msgs, complete = bot.fetch_after("c1", "0", 101.0)
         self.assertEqual(msgs, [])
         self.assertFalse(complete)
+
+    def test_relay_urlopen_evaluates_callable_timeout_per_attempt(self) -> None:
+        seen_timeouts: list[float] = []
+        values = iter([1.0, 0.25])
+
+        class FakeOpener:
+            def open(self, req, timeout=None):
+                seen_timeouts.append(timeout)
+                if len(seen_timeouts) == 1:
+                    raise _http_error(503)
+                return _FakeHTTPResponse(b"ok")
+
+        with patch.object(http_client, "_OPENER", FakeOpener()):
+            resp = http_client.relay_urlopen(
+                "https://example.com",
+                timeout=lambda: next(values),
+                backoffs=(0.0,),
+                sleep_fn=lambda _d: None,
+            )
+        resp.close()
+        self.assertEqual(seen_timeouts, [1.0, 0.25])
+
+    def test_retry_respects_deadline_budget_for_request_and_attachment(self) -> None:
+        # 1. Bot.request / me(): budget 1.0s, first attempt 503 after 0.4s, second hangs -> ends within ~1.3s
+        bot = Bot("t")
+        req_timeouts: list[float] = []
+
+        class SlowThenHangOpener:
+            def __init__(self, timeouts: list[float]) -> None:
+                self.timeouts = timeouts
+
+            def open(self, req, timeout=None):
+                self.timeouts.append(timeout)
+                if len(self.timeouts) == 1:
+                    time.sleep(0.4)
+                    raise _http_error(503)
+                time.sleep(min(float(timeout), 2.0))
+                raise TimeoutError("timed out")
+
+        bot.deadline = time.monotonic() + 1.0
+        t0 = time.monotonic()
+        with patch.object(http_client, "_OPENER", SlowThenHangOpener(req_timeouts)):
+            with self.assertRaises(DiscordError) as ctx:
+                bot.me()
+        elapsed = time.monotonic() - t0
+        self.assertEqual(ctx.exception.status, 0)
+        self.assertEqual(len(req_timeouts), 2)
+        self.assertLess(req_timeouts[1], 0.25)
+        self.assertLess(elapsed, 1.3)
+
+        # 2. _download_attachment() through its own path with the same 1.0s budget
+        bot2 = Bot("t")
+        att_timeouts: list[float] = []
+        deadline = time.monotonic() + 1.0
+        t1 = time.monotonic()
+        with patch.object(http_client, "_OPENER", SlowThenHangOpener(att_timeouts)):
+            text, ok = bot2._download_attachment(
+                {"url": "https://cdn.discordapp.com/a/1.txt", "size": 5},
+                deadline,
+            )
+        elapsed_att = time.monotonic() - t1
+        self.assertIsNone(text)
+        self.assertFalse(ok)
+        self.assertEqual(len(att_timeouts), 2)
+        self.assertLess(att_timeouts[1], 0.25)
+        self.assertLess(elapsed_att, 1.3)
 
 
 if __name__ == "__main__":

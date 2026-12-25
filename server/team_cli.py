@@ -8,12 +8,14 @@ from __future__ import annotations
 import getpass
 from pathlib import Path
 import sys
+import time
 from typing import Callable
+import unicodedata
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # allow running as a script
 
 import server.discord_api as discord_api
-from server.store import BridgeError, utf8_stdio
+from server.store import BridgeError, replace, utf8_stdio
 import server.team as team
 
 _RESERVED_SLUGS = frozenset({"team", "everyone", "manager"})
@@ -282,8 +284,7 @@ def _cmd_create(
         except discord_api.DiscordError:
             sync_failed = True
 
-    raw_path = str(Path(__file__).resolve())
-    cli_path = f'"{raw_path}"' if " " in raw_path else raw_path
+    cli_path = f'"{Path(__file__).resolve()}"'
     out(f"Team {team_name} is ready.")
     if sync_failed:
         out(
@@ -434,7 +435,7 @@ def _cmd_remove(ask: Callable[[str], str], out: Callable[[str], None]) -> int:
 
     out(f"{target_name} keeps whatever is already on their laptop. This cannot be undone.")
     confirm = ask(f"Type {target_name} again to confirm: ")
-    if confirm.strip() != target_name:
+    if unicodedata.normalize("NFC", confirm.strip()) != target_name:
         out("Name did not match. Nothing was changed.")
         return 1
 
@@ -463,14 +464,11 @@ def _cmd_remove(ask: Callable[[str], str], out: Callable[[str], None]) -> int:
                 f"Could not remove {target_name}'s access in Discord ({e}). Nothing was changed for the team."
             ) from None
 
-        kick_forbidden = False
+        kick_failed = False
         try:
             mgr_bot.kick(state["guild"], target_id)
-        except discord_api.DiscordError as e:
-            if e.status == 403:
-                kick_forbidden = True
-            else:
-                raise
+        except discord_api.DiscordError:
+            kick_failed = True
 
         state["members"].pop(target_id, None)
         state["personals"].pop(target_id, None)
@@ -503,9 +501,9 @@ def _cmd_remove(ask: Callable[[str], str], out: Callable[[str], None]) -> int:
         except discord_api.DiscordError:
             sync_failed = True
 
-    if kick_forbidden:
+    if kick_failed:
         out(
-            f"Discord did not let your bot remove {target_name}'s bot. "
+            f"Discord did not remove {target_name}'s bot from the server. "
             "Their access is closed, but please also remove the bot in Discord: Server Settings > Members."
         )
     out(f"{target_name} was removed from {state['team']}.")
@@ -517,8 +515,35 @@ def _cmd_remove(ask: Callable[[str], str], out: Callable[[str], None]) -> int:
     return 0
 
 
+def _leave_damaged(ask: Callable[[str], str], out: Callable[[str], None]) -> int:
+    p = team.team_path()
+    out(f"The team file on this laptop is damaged: {p}")
+    out("If you are the manager and have a backup, stop here and put the backup back.")
+    confirm = ask("Type leave to move the damaged file away: ")
+    if confirm.strip() != "leave":
+        out("Nothing was changed.")
+        return 1
+
+    with team.team_lock():
+        try:
+            team.load()
+        except BridgeError:
+            pass
+        else:
+            raise BridgeError("The team file changed while waiting. Nothing was changed.")
+        p = team.team_path()
+        dst = p.with_name(f"team.damaged-{int(time.time())}.json")
+        replace(p, dst)
+
+    out(f"Moved the damaged file to {dst}.")
+    return 0
+
+
 def _cmd_leave(ask: Callable[[str], str], out: Callable[[str], None]) -> int:
-    state = team.load()
+    try:
+        state = team.load()
+    except BridgeError:
+        return _leave_damaged(ask, out)
     if state is None:
         raise BridgeError("This laptop is not in a team.")
     team_name = state["team"]
@@ -527,7 +552,7 @@ def _cmd_leave(ask: Callable[[str], str], out: Callable[[str], None]) -> int:
     if is_manager:
         out("You hold the only copy of the team's keys. Nobody can be invited or removed after this.")
     confirm = ask(f"Type the team name ({team_name}) to leave: ")
-    if confirm.strip() != team_name:
+    if unicodedata.normalize("NFC", confirm.strip()) != team_name:
         out("Team name did not match. Nothing was changed.")
         return 1
 

@@ -158,14 +158,17 @@ class Bot:
         self,
         timeout: float,
         deadline: float | None = None,
-    ) -> tuple[float, tuple[float, ...], Callable[[float], None]]:
+    ) -> tuple[float | Callable[[], float], tuple[float, ...], Callable[[float], None]]:
         eff = self.deadline if deadline is None else deadline
         if eff is None:
             return timeout, _RETRY_BACKOFFS, time.sleep
         remaining = eff - time.monotonic()
         if remaining <= 0:
             raise DiscordError(0, "Discord took too long to answer.") from None
-        req_timeout = min(timeout, remaining)
+
+        def _req_timeout() -> float:
+            return max(0.05, min(timeout, eff - time.monotonic()))
+
         backoffs = tuple(b for b in _RETRY_BACKOFFS if b + 0.25 < remaining)
 
         def _sleep(delay: float) -> None:
@@ -173,7 +176,7 @@ class Bot:
                 raise DiscordError(0, "Discord took too long to answer.")
             time.sleep(delay)
 
-        return req_timeout, backoffs, _sleep
+        return _req_timeout, backoffs, _sleep
 
     def _request(
         self,

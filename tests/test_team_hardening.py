@@ -72,14 +72,14 @@ class TestHardening(unittest.TestCase):
     def test_one_refused_channel_does_not_block_the_others(self):
         self.state["outbox"] = [["200", "a"], ["200", "b"], ["100", "c"], ["100", "d"]]
         bot = Bot(refuse={"200": 403})
-        self.assertEqual(team.flush_outbox(self.state, bot).status, 403)
+        self.assertEqual(team.flush_outbox(self.state, bot)["200"].status, 403)
         self.assertEqual(bot.posted, [("100", "c"), ("100", "d")])
         self.assertEqual(self.state["outbox"], [["200", "a"], ["200", "b"]])
 
     def test_offline_stops_at_the_first_failure(self):
         self.state["outbox"] = [["200", "a"], ["100", "c"]]
         bot = Bot(refuse={"200": 0})
-        self.assertEqual(team.flush_outbox(self.state, bot).status, 0)
+        self.assertEqual(team.flush_outbox(self.state, bot)["200"].status, 0)
         self.assertEqual(bot.posted, [])
 
     def test_send_says_so_when_discord_refuses(self):

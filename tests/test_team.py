@@ -5,6 +5,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -169,8 +170,12 @@ class TestTeamUnit(unittest.TestCase):
                 p.write_text(payload, encoding="utf-8")
                 with self.assertRaises(BridgeError) as ctx:
                     team.load()
-                self.assertIn(f"The team file on this laptop is damaged: {p}.", str(ctx.exception))
-                self.assertIn("Ask your manager for a new invite code, or restore a backup.", str(ctx.exception))
+                expected_msg = (
+                    f"The team file on this laptop is damaged: {p}. "
+                    "If you have a backup of it, put the backup back. "
+                    f'If not, run python3 "{team._cli_path()}" leave in a terminal, then ask your manager for a new invite code.'
+                )
+                self.assertEqual(str(ctx.exception), expected_msg)
                 self.assertEqual(p.read_text(encoding="utf-8"), payload)
 
             with team.team_lock(timeout=1.0):
@@ -357,7 +362,7 @@ class TestTeamUnit(unittest.TestCase):
             {"id": "6", "author": "30", "text": empty_msg, "ts": 105},     # empty -> skipped (3)
             {"id": "7", "author": "10", "text": bad_list, "ts": 106},      # invalid member list -> skipped (4)
             {"id": "8", "author": "10", "text": other_ab1k, "ts": 107},    # other ab1k -> not counted
-            {"id": "9", "author": "10", "text": bad_my_ab1k, "ts": 108},   # my bad ab1k -> skipped (5)
+            {"id": "9", "author": "10", "text": bad_my_ab1k, "ts": 108},   # unopened ab1k -> not counted
             {"id": "10", "author": "10", "text": for_asha, "ts": 109},     # not for me -> not counted
         ]
 
@@ -370,7 +375,7 @@ class TestTeamUnit(unittest.TestCase):
         self.assertEqual(state["inbox"][0]["role"], "Tester")
         self.assertEqual(state["inbox"][0]["to"], "20")
         self.assertIs(state["inbox"][0]["noticed"], False)
-        self.assertEqual(state["skipped"], 5)
+        self.assertEqual(state["skipped"], 4)
         self.assertEqual(len(state["seen"]), 1)
         self.assertEqual(len(state["members"]), 3)
 
@@ -464,6 +469,112 @@ class TestTeamUnit(unittest.TestCase):
             team.sync(st_cap)
         self.assertEqual(len(st_cap["inbox"]), 210)
         self.assertEqual(len(st_cap["seen"]), 200)
+
+    def test_sync_unit_ab1k_unopened_not_skipped_invalid_opened_skipped(self) -> None:
+        state = {
+            "v": 1,
+            "team": "Acme",
+            "guild": "1",
+            "manager": "10",
+            "token": "tok_ravi",
+            "me": {"id": "20", "name": "Ravi", "role": "Developer"},
+            "personal": "p_ravi_new",
+            "channels": {"team": "100", "developer": "200"},
+            "keys": {"team": ["kt1"], "developer": ["kd1"]},
+            "members": {"10": {"name": "Meera", "role": "Manager"}, "20": {"name": "Ravi", "role": "Developer"}},
+            "cursors": {},
+            "listed": True,
+            "inbox": [],
+            "outbox": [],
+            "skipped": 0,
+            "synced_at": 0,
+            "seen": [],
+        }
+        old_key_ab1k = team.pack_keys("p_ravi_old", "100", "10", "20", {"team": "kt2"})
+        invalid_opened_ab1k = team.pack_keys("p_ravi_new", "100", "10", "20", {"team": ""})
+        bot1 = _FakeSyncBot(
+            fetch_fn=lambda ch, after, dl: (
+                [{"id": "1", "author": "10", "text": old_key_ab1k, "ts": 100}],
+                True,
+            )
+            if ch == "100"
+            else ([], True)
+        )
+        with acting_as(self.tmp), patch.object(discord_api, "Bot", return_value=bot1):
+            team.sync(state)
+        self.assertEqual(state["skipped"], 0)
+
+        bot2 = _FakeSyncBot(
+            fetch_fn=lambda ch, after, dl: (
+                [{"id": "2", "author": "10", "text": invalid_opened_ab1k, "ts": 101}],
+                True,
+            )
+            if ch == "100"
+            else ([], True)
+        )
+        with acting_as(self.tmp), patch.object(discord_api, "Bot", return_value=bot2):
+            team.sync(state)
+        self.assertEqual(state["skipped"], 1)
+
+    def test_sync_unit_role_channel_removed_author_still_arrives(self) -> None:
+        state = {
+            "v": 1,
+            "team": "Acme",
+            "guild": "1",
+            "manager": "10",
+            "token": "tok_asha",
+            "me": {"id": "30", "name": "Asha", "role": "Developer"},
+            "personal": "p_asha",
+            "channels": {"team": "100", "developer": "200"},
+            "keys": {"team": ["kt1"], "developer": ["kd1"]},
+            "members": {
+                "10": {"name": "Meera", "role": "Manager"},
+                "20": {"name": "Ravi", "role": "Developer"},
+                "30": {"name": "Asha", "role": "Developer"},
+            },
+            "cursors": {},
+            "listed": True,
+            "inbox": [],
+            "outbox": [],
+            "skipped": 0,
+            "synced_at": 0,
+            "seen": [],
+        }
+        ravi_role_msg = team.pack("kd1", "200", "20", {"k": "msg", "to": "developer", "text": "from ravi before removal"})
+        new_list = team.pack(
+            "kt1",
+            "100",
+            "10",
+            {
+                "k": "members",
+                "team": "Acme",
+                "members": {
+                    "10": {"name": "Meera", "role": "Manager"},
+                    "30": {"name": "Asha", "role": "Developer"},
+                },
+            },
+        )
+        ravi_team_after = team.pack("kt1", "100", "20", {"k": "msg", "to": "everyone", "text": "ignored in team"})
+        bot = _FakeSyncBot(
+            fetch_fn=lambda ch, after, dl: (
+                [{"id": "50", "author": "20", "text": ravi_role_msg, "ts": 100}],
+                True,
+            )
+            if ch == "200"
+            else (
+                [
+                    {"id": "60", "author": "10", "text": new_list, "ts": 101},
+                    {"id": "61", "author": "20", "text": ravi_team_after, "ts": 102},
+                ],
+                True,
+            )
+        )
+        with acting_as(self.tmp), patch.object(discord_api, "Bot", return_value=bot):
+            team.sync(state)
+        self.assertEqual([m["text"] for m in state["inbox"]], ["from ravi before removal"])
+        self.assertEqual(state["inbox"][0]["from"], "Ravi")
+        self.assertEqual(state["inbox"][0]["role"], "Developer")
+        self.assertNotIn("20", state["members"])
 
 
 class TestTeamFake(unittest.TestCase):
@@ -684,27 +795,42 @@ class TestTeamFake(unittest.TestCase):
                 "import server.team as t",
                 f"p = patch.object(d, 'API', {self.fake.url!r})",
                 "p.start()",
-                "with t.team_lock(timeout=5.0):",
-                "    st = t.load()",
-                "    t.sync(st)",
+                "print(t.t_team_inbox())",
             ]
         )
         env = dict(os.environ, BRIDGE_HOME=str(self.homes["Asha"]))
         repo_root = str(Path(__file__).resolve().parent.parent)
         t0 = time.monotonic()
-        p1 = subprocess.Popen([sys.executable, "-c", script], env=env, cwd=repo_root, stderr=subprocess.PIPE)
-        p2 = subprocess.Popen([sys.executable, "-c", script], env=env, cwd=repo_root, stderr=subprocess.PIPE)
-        _, err1 = p1.communicate(timeout=5)
-        _, err2 = p2.communicate(timeout=5)
+        p1 = subprocess.Popen(
+            [sys.executable, "-c", script],
+            env=env,
+            cwd=repo_root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        p2 = subprocess.Popen(
+            [sys.executable, "-c", script],
+            env=env,
+            cwd=repo_root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        out1, err1 = p1.communicate(timeout=5)
+        out2, err2 = p2.communicate(timeout=5)
         elapsed = time.monotonic() - t0
-        self.assertEqual(p1.returncode, 0, err1.decode("utf-8", errors="replace"))
-        self.assertEqual(p2.returncode, 0, err2.decode("utf-8", errors="replace"))
+        self.assertEqual(p1.returncode, 0, err1)
+        self.assertEqual(p2.returncode, 0, err2)
         self.assertLess(elapsed, 3.0)
 
+        combined = out1 + "\n" + out2
+        found = re.findall(r"\bmsg-\d+\b", combined)
+        self.assertEqual(sorted(found), [f"msg-{i}" for i in range(10)])
         with acting_as(self.homes["Asha"]):
             asha_final = team.load()
             assert asha_final is not None
-            self.assertEqual([m["text"] for m in asha_final["inbox"]], [f"msg-{i}" for i in range(10)])
+            self.assertEqual(asha_final["inbox"], [])
 
     def test_failed_post_stays_in_outbox(self) -> None:
         with acting_as(self.homes["Ravi"]):

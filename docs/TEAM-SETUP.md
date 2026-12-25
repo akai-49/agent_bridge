@@ -177,6 +177,10 @@ Messages can be up to 20,000 characters long. If Discord is offline when you sen
   Part of the code is missing. Copy the whole `brt1....` line again.
 - **`"Could not reach Discord"`**
   Check your internet connection. Messages you send while offline are saved and sent automatically when Discord is reachable again. When Claude opens offline, it still starts and shows any messages already saved on your laptop.
+- **`"The team file on this laptop is damaged"`**
+  Put a backup back; or run the `leave` command (it moves the damaged file away and deletes nothing) and ask the manager for a new invite code. A manager without a backup has to create a new team.
+- **`"Your team does not know about you yet"`**
+  Have the manager open Claude Code once, then try again.
 - **`ab-team` already exists when creating a team:**
   If that channel is from an old team that nobody uses anymore, delete the `ab-` channels in Discord first and run `create` again.
 - **Windows is experimental:**

@@ -25,7 +25,7 @@ _OPENER = urllib.request.build_opener(_NoRedirectHandler())
 
 def relay_urlopen(
     req: Union[urllib.request.Request, str],
-    timeout: float = DEFAULT_TIMEOUT,
+    timeout: Union[float, Callable[[], float]] = DEFAULT_TIMEOUT,
     backoffs: Sequence[float] = DEFAULT_BACKOFFS,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> http.client.HTTPResponse:
@@ -39,7 +39,8 @@ def relay_urlopen(
 
     while True:
         try:
-            return _OPENER.open(req, timeout=timeout)
+            attempt_timeout = timeout() if callable(timeout) else timeout
+            return _OPENER.open(req, timeout=attempt_timeout)
         except urllib.error.HTTPError as e:
             if e.code in RETRY_STATUS_CODES and attempt < max_retries:
                 delay = backoffs[attempt]

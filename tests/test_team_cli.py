@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import unittest
 from unittest.mock import patch
 import urllib.error
@@ -61,7 +62,8 @@ def _make_inmemory_urlopen(fake: FakeDiscord):
 
         delay = fake._pop_delay(method, norm_path)
         if delay > 0:
-            if timeout is not None and delay > timeout:
+            t = timeout() if callable(timeout) else timeout
+            if t is not None and delay > t:
                 raise TimeoutError("timed out")
             time.sleep(delay)
 
@@ -235,8 +237,7 @@ class _TeamCliTestsMixin:
             self.assertEqual(by_id[mgr_id]["allow"], str(MEMBER_PERMS))
 
         joined = "\n".join(lines)
-        self.assertIn("team_cli.py", joined)
-        self.assertIn("invite", joined)
+        self.assertIn(f'python3 "{Path(team_cli.__file__).resolve()}" invite', joined)
 
     def test_create_refuses_a_second_team(self) -> None:
         home1 = self._new_home("mgr1")
@@ -781,12 +782,137 @@ class TestTeamCliUnit(_TeamCliTestsMixin, unittest.TestCase):
             rc_kick, lines_kick = _run_cli(["remove"], answers=["Ravi", "Ravi"])
             self.assertEqual(rc_kick, 0, "\n".join(lines_kick))
             self.assertIn(
-                "Discord did not let your bot remove Ravi's bot. Their access is closed, but please also remove the bot in Discord: Server Settings > Members.",
+                "Discord did not remove Ravi's bot from the server. Their access is closed, but please also remove the bot in Discord: Server Settings > Members.",
                 "\n".join(lines_kick),
             )
             after = team.load()
             assert after is not None
             self.assertNotIn(ravi_id, after["members"])
+
+    def test_remove_continues_on_kick_500_and_status_0(self) -> None:
+        mgr_home = self._new_home("mgr")
+        asha_home = self._new_home("asha")
+        self._create_team(mgr_home)
+        ravi_tok = self.fake.add_bot("RaviBot", perms=MEMBER_PERMS)
+        self._invite_member(mgr_home, "Ravi", "Developer", ravi_tok, confirm_new_role=True)
+        asha_tok = self.fake.add_bot("AshaBot", perms=MEMBER_PERMS)
+        asha_code, _ = self._invite_member(mgr_home, "Asha", "Tester", asha_tok, confirm_new_role=True)
+        self._join_with_code(asha_home, asha_code)
+
+        with acting_as(mgr_home):
+            st0 = team.load()
+            assert st0 is not None
+            ravi_id = next(bid for bid, info in st0["members"].items() if info["name"] == "Ravi")
+            asha_id = next(bid for bid, info in st0["members"].items() if info["name"] == "Asha")
+            old_team_key = st0["keys"]["team"][0]
+            old_dev_key = st0["keys"]["developer"][0]
+
+            # 500 on kick -> keys changed, member gone, hint printed
+            self.fake.fail_next("DELETE", f"/guilds/{st0['guild']}/members/{ravi_id}", 500, count=1)
+            rc1, lines1 = _run_cli(["remove"], answers=["Ravi", "Ravi"])
+            self.assertEqual(rc1, 0, "\n".join(lines1))
+            self.assertIn(
+                "Discord did not remove Ravi's bot from the server. Their access is closed, but please also remove the bot in Discord: Server Settings > Members.",
+                "\n".join(lines1),
+            )
+            st1 = team.load()
+            assert st1 is not None
+            self.assertNotIn(ravi_id, st1["members"])
+            self.assertNotEqual(st1["keys"]["team"][0], old_team_key)
+            self.assertNotEqual(st1["keys"]["developer"][0], old_dev_key)
+
+        with acting_as(asha_home):
+            ash = team.load()
+            assert ash is not None
+            team.sync(ash)
+            self.assertEqual(ash["keys"]["team"][0], st1["keys"]["team"][0])
+
+        # status 0 on kick -> keys changed, member gone, hint printed
+        with acting_as(mgr_home):
+            self.fake.drop_next("DELETE", f"/guilds/{st1['guild']}/members/{asha_id}", count=1, after_handling=False)
+            rc2, lines2 = _run_cli(["remove"], answers=["Asha", "Asha"])
+            self.assertEqual(rc2, 0, "\n".join(lines2))
+            self.assertIn(
+                "Discord did not remove Asha's bot from the server. Their access is closed, but please also remove the bot in Discord: Server Settings > Members.",
+                "\n".join(lines2),
+            )
+            st2 = team.load()
+            assert st2 is not None
+            self.assertNotIn(asha_id, st2["members"])
+            self.assertNotEqual(st2["keys"]["team"][0], st1["keys"]["team"][0])
+
+    def test_leave_damaged_team_file(self) -> None:
+        mgr_home = self._new_home("mgr")
+        self._create_team(mgr_home)
+        mem_tok = self.fake.add_bot("RaviBot", perms=MEMBER_PERMS)
+        code, _ = self._invite_member(mgr_home, "Ravi", "Developer", mem_tok, confirm_new_role=True)
+
+        home = self._new_home("damaged")
+        damaged_bytes = b"{not valid json - manager keys backup"
+        with acting_as(home):
+            p = team.team_path()
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(damaged_bytes)
+
+            # Wrong answer -> nothing changed, returns 1
+            rc_bad, lines_bad = _run_cli(["leave"], answers=["nope"])
+            self.assertEqual(rc_bad, 1)
+            joined_bad = "\n".join(lines_bad)
+            self.assertIn(f"The team file on this laptop is damaged: {p}", joined_bad)
+            self.assertIn("If you are the manager and have a backup, stop here and put the backup back.", joined_bad)
+            self.assertIn("Type leave to move the damaged file away: ", joined_bad)
+            self.assertIn("Nothing was changed.", joined_bad)
+            self.assertTrue(p.exists())
+            self.assertEqual(p.read_bytes(), damaged_bytes)
+
+            # Right answer -> moves to team.damaged-<unix time>.json, content unchanged, load() is None
+            rc_ok, lines_ok = _run_cli(["leave"], answers=["leave"])
+            self.assertEqual(rc_ok, 0, "\n".join(lines_ok))
+            self.assertFalse(p.exists())
+            self.assertIsNone(team.load())
+            moved = list(p.parent.glob("team.damaged-*.json"))
+            self.assertEqual(len(moved), 1)
+            self.assertEqual(moved[0].read_bytes(), damaged_bytes)
+            self.assertIn(str(moved[0]), "\n".join(lines_ok))
+
+            # If the damaged file disappears/changes while waiting for confirmation -> refuses safely
+            p.write_bytes(damaged_bytes)
+
+            def ask_and_fix(prompt: str = "") -> str:
+                p.unlink()
+                return "leave"
+
+            changed_lines: list[str] = []
+            rc_chg = team_cli.main(["leave"], ask=ask_and_fix, out=changed_lines.append)
+            self.assertEqual(rc_chg, 1)
+            self.assertIn("The team file changed while waiting. Nothing was changed.", "\n".join(changed_lines))
+
+            # Joining works afterward
+            joined_msg = team.t_team_join(code, confirm_team="Acme")
+            self.assertIn("Joined team Acme as Ravi (Developer).", joined_msg)
+            st = team.load()
+            assert st is not None
+            self.assertEqual(st["team"], "Acme")
+
+    def test_confirmations_accept_decomposed_unicode(self) -> None:
+        mgr_home = self._new_home("mgr_nfc")
+        self._create_team(mgr_home, team_name="José", mgr_name="Meera")
+        ravi_tok = self.fake.add_bot("JoseBot", perms=MEMBER_PERMS)
+        self._invite_member(mgr_home, "José", "Developer", ravi_tok, confirm_new_role=True)
+
+        decomposed = unicodedata.normalize("NFD", "José")
+        self.assertNotEqual(decomposed, "José")
+
+        with acting_as(mgr_home):
+            rc_rem, lines_rem = _run_cli(["remove"], answers=["José", decomposed])
+            self.assertEqual(rc_rem, 0, "\n".join(lines_rem))
+            st = team.load()
+            assert st is not None
+            self.assertEqual(len(st["members"]), 1)
+
+            rc_lv, lines_lv = _run_cli(["leave"], answers=[decomposed])
+            self.assertEqual(rc_lv, 0, "\n".join(lines_lv))
+            self.assertIsNone(team.load())
 
     def test_leave_keeps_extra_files_in_team_dir(self) -> None:
         mgr_home = self._new_home("mgr")

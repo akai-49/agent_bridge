@@ -173,6 +173,7 @@ class TestTeamToolsUnit(unittest.TestCase):
     def test_status_member_and_manager_no_secrets(self) -> None:
         mem = self._base_state(is_manager=False)
         mem["inbox"] = [{"id": "1", "from": "Asha", "role": "Tester", "to": "20", "text": "hi", "ts": 1700000000, "noticed": False}]
+        mem["outbox"] = [["100", "queued1"], ["100", "queued2"]]
         mem["skipped"] = 2
         with acting_as(self.tmp), patch.object(discord_api, "Bot", side_effect=AssertionError("no network")):
             team.save(mem)
@@ -182,6 +183,7 @@ class TestTeamToolsUnit(unittest.TestCase):
         self.assertEqual(st["you"], {"name": "Ravi", "role": "Developer"})
         self.assertEqual(set(st["members"]), {"Meera (Manager)", "Ravi (Developer)", "Asha (Tester)"})
         self.assertEqual(st["unread"], 1)
+        self.assertEqual(st["waiting_to_send"], 2)
         self.assertEqual(st["could_not_open"], 2)
         self.assertEqual(st["commands"], {"leave": f'python3 "{self.cli_path}" leave'})
         for secret in ("tok_ravi_secret", "p_ravi_secret", "kt1", "kd1", "10", "20", "30"):
@@ -191,6 +193,7 @@ class TestTeamToolsUnit(unittest.TestCase):
         with acting_as(self.tmp), patch.object(discord_api, "Bot", side_effect=AssertionError("no network")):
             team.save(mgr)
             st_mgr = team.t_team_status()
+        self.assertEqual(st_mgr["waiting_to_send"], 0)
         self.assertEqual(
             st_mgr["commands"],
             {
@@ -215,11 +218,13 @@ class TestTeamToolsUnit(unittest.TestCase):
         st = self._base_state()
         with acting_as(self.tmp):
             team.save(st)
-            # flush_outbox stops on first DiscordError and saves progress
+            # flush_outbox stops on first non-refusal DiscordError and saves progress
             st["outbox"] = [["100", "m1"], ["100", "m2"], ["100", "m3"]]
             bot = _MockBot(post_fn=lambda ch, txt: (_ for _ in ()).throw(DiscordError(500, "down")) if txt == "m2" else "1")
-            err = team.flush_outbox(st, bot)
-            self.assertIsInstance(err, DiscordError)
+            errs = team.flush_outbox(st, bot)
+            self.assertIsInstance(errs, dict)
+            self.assertEqual(set(errs.keys()), {"100"})
+            self.assertIsInstance(errs["100"], DiscordError)
             saved = team.load()
             assert saved is not None
             self.assertEqual(saved["outbox"], [["100", "m2"], ["100", "m3"]])
@@ -237,6 +242,91 @@ class TestTeamToolsUnit(unittest.TestCase):
             saved2 = team.load()
             assert saved2 is not None
             self.assertEqual(len(saved2["outbox"]), 1)
+
+            # Old message's channel answers 403, new message's channel answers 500 -> new message stays saved
+            st3 = self._base_state()
+            st3["outbox"] = [["200", "old_refused"]]
+            team.save(st3)
+
+            def post_403_then_500(ch: str, txt: str) -> str:
+                if ch == "200":
+                    raise DiscordError(403, "refused")
+                raise DiscordError(500, "server down")
+
+            with patch.object(discord_api, "Bot", return_value=_MockBot(post_fn=post_403_then_500)):
+                reply3 = team.t_team_send("Asha", "keep me")
+            self.assertEqual(reply3, "Could not reach Discord. The message to Asha is saved and will be sent automatically.")
+            saved3 = team.load()
+            assert saved3 is not None
+            self.assertEqual(len(saved3["outbox"]), 2)
+
+            # Old message's channel answers 500 (stops loop early), new message's channel never tried -> stays saved
+            st4 = self._base_state()
+            st4["outbox"] = [["200", "old_500"]]
+            team.save(st4)
+            with patch.object(discord_api, "Bot", return_value=_MockBot(post_fn=lambda ch, txt: (_ for _ in ()).throw(DiscordError(500, "down")))):
+                reply4 = team.t_team_send("Asha", "also keep me")
+            self.assertEqual(reply4, "Could not reach Discord. The message to Asha is saved and will be sent automatically.")
+            saved4 = team.load()
+            assert saved4 is not None
+            self.assertEqual(len(saved4["outbox"]), 2)
+
+    def test_send_shares_single_20s_deadline_across_sync_and_flush(self) -> None:
+        st = self._base_state()
+        bots: list[_MockBot] = []
+        now = {"t": 100.0}
+
+        def fake_monotonic() -> float:
+            return now["t"]
+
+        def make_bot(_token: str) -> _MockBot:
+            def fetch_fn(ch: str, after: str, dl: float):
+                now["t"] = 112.0
+                return [], True
+
+            b = _MockBot(fetch_fn=fetch_fn)
+            bots.append(b)
+            return b
+
+        with acting_as(self.tmp):
+            team.save(st)
+            with patch.object(team.time, "monotonic", side_effect=fake_monotonic), \
+                 patch.object(discord_api, "Bot", side_effect=make_bot):
+                res = team.t_team_send("Asha", "timed")
+        self.assertIn("Sent to Asha", res)
+        self.assertEqual(len(bots), 2)
+        self.assertEqual(bots[0].deadline, 120.0)
+        self.assertEqual(bots[1].deadline, 120.0)
+
+    def test_send_requires_listed_true(self) -> None:
+        st = self._base_state()
+        st["listed"] = False
+        with acting_as(self.tmp):
+            team.save(st)
+            bot = _MockBot()
+            with patch.object(discord_api, "Bot", return_value=bot):
+                with self.assertRaises(BridgeError) as ctx:
+                    team.t_team_send("Asha", "hello")
+            self.assertEqual(
+                str(ctx.exception),
+                "Your team does not know about you yet. The manager's laptop still has to send the new member list. Ask the manager to open Claude Code, then try again.",
+            )
+            self.assertEqual(bot.posted, [])
+            saved = team.load()
+            assert saved is not None
+            self.assertEqual(saved["outbox"], [])
+
+            # If sync delivers a member list containing me, t_team_send succeeds
+            list_msg = team.pack("kt1", "100", "10", team.member_list(st))
+            bot2 = _MockBot(
+                fetch_fn=lambda ch, after, dl: ([{"id": "5", "author": "10", "text": list_msg, "ts": 100}], True)
+                if ch == "100"
+                else ([], True)
+            )
+            with patch.object(discord_api, "Bot", return_value=bot2):
+                ok = team.t_team_send("Asha", "now listed")
+            self.assertIn("Sent to Asha", ok)
+            self.assertEqual(len(bot2.posted), 1)
 
     def test_join_checks_and_key_merge(self) -> None:
         code = team.make_code(CODE)
@@ -484,6 +574,16 @@ class TestTeamToolsUnit(unittest.TestCase):
             with patch.object(discord_api, "Bot", return_value=bot_lost):
                 with self.assertRaises(team.AccessLost):
                     team.t_team_inbox()
+
+            # Channel refusal (e.g. role channel 403) prints refusal notice, not offline notice
+            bot_refused = _MockBot(fetch_fn=lambda ch, a, dl: (_ for _ in ()).throw(DiscordError(403, "denied")) if ch == "200" else ([], True))
+            with patch.object(discord_api, "Bot", return_value=bot_refused):
+                ref_out = team.t_team_inbox()
+            self.assertIn(
+                "Discord refused access to one of the team's channels. Ask the manager to check that it still exists.",
+                ref_out,
+            )
+            self.assertNotIn("Could not reach Discord right now", ref_out)
 
     def test_tool_descriptions_stay_small(self) -> None:
         buf = io.StringIO()
@@ -734,19 +834,19 @@ class TestTeamToolsFake(unittest.TestCase):
 
         with acting_as(self.homes["Asha"]):
             p1 = team.t_team_inbox()
-            self.assertIn("0:", p1)
-            self.assertIn("1:", p1)
-            self.assertNotIn("2:", p1)
+            self.assertIn("0:xxx", p1)
+            self.assertIn("1:xxx", p1)
+            self.assertNotIn("2:xxx", p1)
             self.assertTrue(p1.endswith("3 more unread messages. Call team_inbox again."))
 
             p2 = team.t_team_inbox()
-            self.assertIn("2:", p2)
-            self.assertIn("3:", p2)
-            self.assertNotIn("4:", p2)
+            self.assertIn("2:xxx", p2)
+            self.assertIn("3:xxx", p2)
+            self.assertNotIn("4:xxx", p2)
             self.assertTrue(p2.endswith("1 more unread messages. Call team_inbox again."))
 
             p3 = team.t_team_inbox()
-            self.assertIn("4:", p3)
+            self.assertIn("4:xxx", p3)
             self.assertNotIn("more unread", p3)
 
     def test_inbox_offline_shows_saved_messages(self) -> None:

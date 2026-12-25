@@ -38,7 +38,7 @@ _PROMPT_STALE_SECONDS = 60.0
 _WATCH_INTERVAL = 15
 _WATCH_FRESH_SECONDS = 10.0
 _WATCH_LOCK_TIMEOUT = 10.0
-_WATCH_SYNC_TIMEOUT = 10.0
+_WATCH_SYNC_TIMEOUT = 6.0
 
 
 class AccessLost(store.BridgeError):
@@ -47,6 +47,14 @@ class AccessLost(store.BridgeError):
 
 def _cli_path() -> Path:
     return Path(__file__).resolve().with_name("team_cli.py")
+
+
+def _damaged_error(p: Path) -> store.BridgeError:
+    return store.BridgeError(
+        f"The team file on this laptop is damaged: {p}. "
+        "If you have a backup of it, put the backup back. "
+        f'If not, run python3 "{_cli_path()}" leave in a terminal, then ask your manager for a new invite code.'
+    )
 
 
 def team_path() -> Path:
@@ -62,14 +70,10 @@ def load() -> dict | None:
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        raise store.BridgeError(
-            f"The team file on this laptop is damaged: {p}. Ask your manager for a new invite code, or restore a backup."
-        ) from None
+        raise _damaged_error(p) from None
     v = data.get("v") if isinstance(data, dict) else None
     if not isinstance(data, dict) or isinstance(v, bool) or v != 1:
-        raise store.BridgeError(
-            f"The team file on this laptop is damaged: {p}. Ask your manager for a new invite code, or restore a backup."
-        )
+        raise _damaged_error(p)
     return data
 
 
@@ -300,6 +304,7 @@ def _apply_msg(
     my_id: str,
     mgr_id: str,
     my_role_slug: str,
+    fallback_members: dict[str, dict[str, str]] | None = None,
 ) -> bool:
     to = body.get("to")
     text = body.get("text")
@@ -309,6 +314,8 @@ def _apply_msg(
         return False
 
     sender = state["members"].get(msg["author"])
+    if sender is None and fallback_members is not None:
+        sender = fallback_members.get(msg["author"])
     if sender is None:
         return True
 
@@ -342,7 +349,13 @@ def _apply_msg(
     return True
 
 
-def _process_messages(state: dict, channel_id: str, channel_slug: str, msgs: list[dict]) -> None:
+def _process_messages(
+    state: dict,
+    channel_id: str,
+    channel_slug: str,
+    msgs: list[dict],
+    fallback_members: dict[str, dict[str, str]] | None = None,
+) -> None:
     my_id = state["me"]["id"]
     mgr_id = state["manager"]
     is_manager = my_id == mgr_id
@@ -366,12 +379,14 @@ def _process_messages(state: dict, channel_id: str, channel_slug: str, msgs: lis
                 continue
             personal = state.get("personal")
             body = unpack([personal] if isinstance(personal, str) else [], channel_id, author, text)
-            if body is None or not _apply_keys(state, body, my_role_slug):
+            if body is not None and not _apply_keys(state, body, my_role_slug):
                 _bump_skipped(state)
             continue
 
         if text.startswith("ab1."):
-            if author != mgr_id and author not in state["members"]:
+            if author != mgr_id and author not in state["members"] and not (
+                fallback_members is not None and author in fallback_members
+            ):
                 continue
             body = unpack(state["keys"].get(channel_slug, []), channel_id, author, text)
             if body is None:
@@ -382,19 +397,19 @@ def _process_messages(state: dict, channel_id: str, channel_slug: str, msgs: lis
                 if author == mgr_id and not _apply_members(state, body, my_id, mgr_id):
                     _bump_skipped(state)
             elif kind == "msg":
-                if not _apply_msg(state, msg, text, body, my_id, mgr_id, my_role_slug):
+                if not _apply_msg(state, msg, text, body, my_id, mgr_id, my_role_slug, fallback_members):
                     _bump_skipped(state)
             else:
                 _bump_skipped(state)
 
 
-def flush_outbox(state: dict, bot: Any) -> discord_api.DiscordError | None:
-    """Send queued messages in order, saving after each; return the first DiscordError.
+def flush_outbox(state: dict, bot: Any) -> dict[str, discord_api.DiscordError]:
+    """Send queued messages in order, saving after each; return the first DiscordError per channel.
 
     A channel that refuses a message keeps its queue but does not hold up the other channels.
     """
     outbox = state.get("outbox", [])
-    first_error: discord_api.DiscordError | None = None
+    errors: dict[str, discord_api.DiscordError] = {}
     refused: set[str] = set()
     i = 0
     while i < len(outbox):
@@ -405,14 +420,14 @@ def flush_outbox(state: dict, bot: Any) -> discord_api.DiscordError | None:
         try:
             bot.post(ch_id, msg_text)
         except discord_api.DiscordError as e:
-            first_error = first_error or e
+            errors.setdefault(ch_id, e)
             if not _is_refusal(e):
-                return first_error
+                return errors
             refused.add(ch_id)
             continue
         outbox.pop(i)
         save(state)
-    return first_error
+    return errors
 
 
 def _is_refusal(e: discord_api.DiscordError) -> bool:
@@ -420,15 +435,16 @@ def _is_refusal(e: discord_api.DiscordError) -> bool:
     return 400 <= e.status < 500 and e.status not in (401, 408, 429)
 
 
-def sync(state: dict, timeout: float = 20.0) -> None:
+def sync(state: dict, timeout: float = 20.0, deadline: float | None = None) -> None:
     """Flush outbox, fetch role then team channel, process team then role, and save."""
     state.setdefault("seen", [])
     cursors = state.setdefault("cursors", {})
     bot = discord_api.Bot(state["token"])
-    deadline = time.monotonic() + timeout
+    if deadline is None:
+        deadline = time.monotonic() + timeout
     bot.deadline = deadline
 
-    pending_error = flush_outbox(state, bot)
+    pending_error = next(iter(flush_outbox(state, bot).values()), None)
 
     my_id = state["me"]["id"]
     is_manager = my_id == state["manager"]
@@ -459,12 +475,13 @@ def sync(state: dict, timeout: float = 20.0) -> None:
     if not team_complete and not team_msgs:
         raise discord_api.DiscordError(0, "Discord took too long to answer.")
 
+    prev_members = dict(state.get("members", {}))
     _process_messages(state, team_ch, "team", team_msgs)
     if team_msgs:
         cursors[team_ch] = team_msgs[-1]["id"]
 
     if team_complete and not role_failed and role_ch and role_ch != team_ch:
-        _process_messages(state, role_ch, my_role_slug, role_msgs)
+        _process_messages(state, role_ch, my_role_slug, role_msgs, fallback_members=prev_members)
         if role_msgs:
             cursors[role_ch] = role_msgs[-1]["id"]
         state["inbox"].sort(key=lambda m: int(m["id"]))  # time order across both channels
@@ -511,6 +528,7 @@ def t_team_status() -> dict:
             for info in state.get("members", {}).values()
         ],
         "unread": len(state.get("inbox", [])),
+        "waiting_to_send": len(state.get("outbox", [])),
         "could_not_open": state.get("skipped", 0),
         "commands": commands,
     }
@@ -713,12 +731,20 @@ def t_team_send(to: str, message: str) -> str:
         state = load()
         if state is None:
             raise store.BridgeError(_NOT_IN_TEAM_MSG)
+        deadline = time.monotonic() + 20.0
         try:
-            sync(state)
+            sync(state, deadline=deadline)
         except AccessLost:
             raise
         except discord_api.DiscordError:
             pass
+
+        if state.get("listed") is not True:
+            raise store.BridgeError(
+                "Your team does not know about you yet. "
+                "The manager's laptop still has to send the new member list. "
+                "Ask the manager to open Claude Code, then try again."
+            )
 
         ch_slug, ch_id, wire_to, target_desc, audience_note = _resolve_target(state, to)
         key = state["keys"][ch_slug][0]
@@ -728,10 +754,11 @@ def t_team_send(to: str, message: str) -> str:
         save(state)
 
         bot = discord_api.Bot(state["token"])
-        bot.deadline = time.monotonic() + 20.0
-        err = flush_outbox(state, bot)
-        if err is not None and entry in state["outbox"]:
-            if _is_refusal(err):
+        bot.deadline = deadline
+        errors = flush_outbox(state, bot)
+        if entry in state["outbox"]:
+            err = errors.get(ch_id)
+            if err is not None and _is_refusal(err):
                 state["outbox"].remove(entry)
                 save(state)
                 raise store.BridgeError(
@@ -783,12 +810,16 @@ def t_team_inbox() -> str:
             raise store.BridgeError(_NOT_IN_TEAM_MSG)
 
         offline = False
+        refused = False
         try:
             sync(state)
         except AccessLost:
             raise
         except discord_api.DiscordError as e:
-            offline = not _is_refusal(e)
+            if _is_refusal(e):
+                refused = True
+            else:
+                offline = True
 
         inbox = state.get("inbox", [])
         skipped = state.get("skipped", 0)
@@ -819,6 +850,8 @@ def t_team_inbox() -> str:
         parts.append(f"{skipped} {word} could not be opened.")
     if offline:
         parts.append("Could not reach Discord right now; showing messages already saved on this laptop.")
+    if refused:
+        parts.append("Discord refused access to one of the team's channels. Ask the manager to check that it still exists.")
     if remaining > 0:
         parts.append(f"{remaining} more unread messages. Call team_inbox again.")
     return "\n\n".join(parts)
@@ -843,7 +876,7 @@ def _print_flushed(text: str) -> bool:
     try:
         print(text, flush=True)
         return True
-    except BrokenPipeError:
+    except OSError:
         return False
 
 
@@ -990,19 +1023,17 @@ def watch(sleep: Callable[[float], None] = time.sleep) -> None:
                     except discord_api.DiscordError:
                         state["tried_at"] = int(time.time())  # spares the next prompt the same wait
                         save(state)
-                        raise
                 notices = take_notice(state)
                 if notices:
+                    line = f"[{team_name}] New team messages: {'; '.join(notices)}. {_NOTICE_ACTION}"
+                    if not _print_flushed(line):
+                        return
                     save(state)
         except AccessLost as e:
             _print_flushed(f"[agent-bridge] {e}")
             return
         except Exception:
             continue
-        if notices:
-            line = f"[{team_name}] New team messages: {'; '.join(notices)}. {_NOTICE_ACTION}"
-            if not _print_flushed(line):
-                return
 
 
 def main(argv: list[str] | None = None) -> int:
