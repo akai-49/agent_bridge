@@ -1,3 +1,15 @@
+<p align="center">
+  <img src="docs-site/assets/agent-bridge-banner.svg" alt="Agent Bridge" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://launchforgedev.github.io/agent_bridge/"><strong>📚 Open the full documentation website</strong></a>
+  ·
+  <a href="https://launchforgedev.github.io/agent_bridge/guide.html">Setup guide</a>
+  ·
+  <a href="https://launchforgedev.github.io/agent_bridge/security.html">Security</a>
+</p>
+
 # Agent Bridge
 
 **Share project context between Claude Code sessions—locally across project folders or remotely across computers.**
@@ -10,6 +22,10 @@ Agent Bridge is a Claude Code plugin with two related capabilities:
 Agent Bridge is not a standalone chatbot, a general-purpose remote desktop, or an Ollama integration. Its AI workflows use **Claude Code**. Python runs the plugin's local MCP server and responder; the relay itself uses Python's standard library.
 
 > **Important:** Read the security notes before sharing a project. The responder is designed for read-only inspection, but automated secret redaction is not a guarantee that secrets embedded in source files can never be disclosed.
+
+## Documentation website
+
+A step-by-step documentation portal is available at **[launchforgedev.github.io/agent_bridge](https://launchforgedev.github.io/agent_bridge/)**. It includes installation, local sharing, two-machine pairing, Windows setup, relay deployment, security, configuration, operational limits and troubleshooting.
 
 ## Contents
 
