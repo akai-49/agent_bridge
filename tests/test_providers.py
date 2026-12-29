@@ -1,0 +1,90 @@
+import io
+import json
+import unittest
+
+from server.providers import ProviderError, _extract, _request_parts, available_providers, complete
+
+
+class Response:
+    def __init__(self, payload):
+        self.payload = json.dumps(payload).encode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self, size=-1):
+        return self.payload[:size]
+
+
+class Capture:
+    def __init__(self, payload):
+        self.payload = payload
+        self.request = None
+        self.timeout = None
+
+    def __call__(self, request, timeout):
+        self.request = request
+        self.timeout = timeout
+        return Response(self.payload)
+
+
+class ProviderTests(unittest.TestCase):
+    def test_provider_inventory_never_exposes_keys(self):
+        items = available_providers({"GEMINI_API_KEY": "secret"})
+        self.assertTrue(next(x for x in items if x["name"] == "gemini")["configured"])
+        self.assertNotIn("secret", json.dumps(items))
+
+    def test_gemini_request_shape(self):
+        url, headers, body = _request_parts("gemini", [{"role": "system", "content": "be safe"}, {"role": "user", "content": "hello"}], "gemini-test", "key", "https://example.test/v1beta")
+        self.assertIn("key=key", url)
+        self.assertEqual(body["systemInstruction"]["parts"][0]["text"], "be safe")
+        self.assertEqual(body["contents"][0]["parts"][0]["text"], "hello")
+
+    def test_claude_request_shape(self):
+        url, headers, body = _request_parts("claude", [{"role": "system", "content": "safe"}, {"role": "user", "content": "hello"}], "claude-test", "secret", "https://example.test/v1")
+        self.assertTrue(url.endswith("/messages"))
+        self.assertEqual(headers["x-api-key"], "secret")
+        self.assertEqual(body["system"], "safe")
+
+    def test_openai_compatible_request_shape(self):
+        for provider in ("grok", "ollama", "deepseek"):
+            base = "http://127.0.0.1:11434/v1" if provider == "ollama" else "https://example.test/v1"
+            url, headers, body = _request_parts(provider, [{"role": "user", "content": "hello"}], "model-x", "key", base)
+            self.assertTrue(url.endswith("/chat/completions"))
+            self.assertEqual(body["model"], "model-x")
+
+    def test_complete_grok(self):
+        capture = Capture({"choices": [{"message": {"content": "hello from grok"}}]})
+        result = complete("grok", [{"role": "user", "content": "hello"}], api_key="test-key", opener=capture)
+        self.assertEqual(result, "hello from grok")
+        self.assertEqual(capture.request.get_header("Authorization"), "Bearer test-key")
+
+    def test_complete_ollama(self):
+        capture = Capture({"choices": [{"message": {"content": "local answer"}}]})
+        result = complete("ollama", [{"role": "user", "content": "hello"}], opener=capture)
+        self.assertEqual(result, "local answer")
+
+    def test_missing_key_is_clear(self):
+        with self.assertRaisesRegex(ProviderError, "GEMINI_API_KEY"):
+            complete("gemini", [{"role": "user", "content": "hello"}], environ={})
+
+    def test_remote_http_is_rejected(self):
+        with self.assertRaises(ProviderError):
+            complete("deepseek", [{"role": "user", "content": "hello"}], api_key="x", base_url="http://example.test")
+
+    def test_ollama_remote_http_is_rejected(self):
+        with self.assertRaises(ProviderError):
+            complete("ollama", [{"role": "user", "content": "hello"}], base_url="http://192.168.1.5:11434/v1")
+
+    def test_empty_and_unsupported_input(self):
+        with self.assertRaises(ProviderError):
+            complete("unknown", [{"role": "user", "content": "x"}])
+        with self.assertRaises(ProviderError):
+            complete("claude", [], api_key="x")
+
+
+if __name__ == "__main__":
+    unittest.main()
