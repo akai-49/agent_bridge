@@ -216,7 +216,7 @@ Create a bridge invite and show me the token.
 Claude calls `bridge_invite`. It returns a single-use token in this form:
 
 ```text
-brg1.<relay>.<invite_id>.<join_secret>.<e2e_key>
+brg1.<base64url-relay>.<invite_id>.<join_secret>.<e2e_key>
 ```
 
 Share this token with Machine B through a private channel. Treat it like a password: anyone who obtains an unused token may be able to join the invitation. It expires after 15 minutes and can be used only once.
