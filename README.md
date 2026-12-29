@@ -1,4 +1,9 @@
 # agent-bridge
+
+## Multi-LLM provider adapters (preview)
+
+The `feature/multi-llm-agents` branch adds a provider-neutral text-completion layer for Gemini, Claude, Grok, Ollama and DeepSeek. See [docs/MULTI_LLM_PROVIDERS.md](docs/MULTI_LLM_PROVIDERS.md) for configuration, example usage and current integration boundaries. This first stage does not yet replace the existing Claude Code read-only responder; filesystem tool execution remains Claude-specific until equivalent provider tool guards are implemented and tested.
+
 Local plugin: Claude sessions in different project folders share files/messages via explicit grants, or answer questions across machines via an encrypted relay.
 
 ## Quick start
