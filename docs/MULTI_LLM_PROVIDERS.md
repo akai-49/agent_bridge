@@ -39,7 +39,7 @@ Defaults:
 | Gemini | `GEMINI_API_KEY` | `gemini-2.5-flash` |
 | Claude | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` |
 | Grok | `XAI_API_KEY` | `grok-3-mini` |
-| Ollama | none | `qwen2.5:3b` |
+| Ollama | none | `qwen2.5:3b-8k` |
 | DeepSeek | `DEEPSEEK_API_KEY` | `deepseek-chat` |
 
 ## Python usage
