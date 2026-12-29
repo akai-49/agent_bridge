@@ -467,7 +467,7 @@ Security controls are enforced at multiple layers, but no single control makes a
 - HTTP redirects from the relay are refused so bearer credentials are not forwarded to a different host.
 - Use a private channel for invite tokens. Revoke pairings as soon as they are no longer needed.
 
-The implementation uses an AES-CTR encryption construction with HMAC-SHA256 authentication (encrypt-then-MAC). This is a custom protocol construction; it should not be described as a substitute for an independently audited cryptographic protocol.
+The implementation uses a custom HMAC-SHA256 counter-mode keystream construction (a nonce-based HMAC-SHA256 pseudorandom keystream XORed with the plaintext), with separate derived encryption and MAC keys and encrypt-then-MAC authentication. **It is not AES-CTR.** This is a custom cryptographic construction, not a claim of independent cryptographic audit or formal security review; deployments with high-security requirements should obtain expert review before relying on it.
 
 ### Read-only responder
 
@@ -603,6 +603,3 @@ Contributions should include tests for behaviour changes, especially around path
 - [Bridge MCP server](server/bridge.py) — local and cross-machine bridge tools.
 - [Responder implementation](server/responder.py) — read-only responder, path guard and output redaction.
 
-## License
-
-See [LICENSE](LICENSE) for the project's license.
