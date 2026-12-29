@@ -32,7 +32,7 @@ PROVIDERS: dict[str, ProviderSpec] = {
     "gemini": ProviderSpec("gemini", "gemini-2.5-flash", "https://generativelanguage.googleapis.com/v1beta", "GEMINI_API_KEY", "gemini"),
     "claude": ProviderSpec("claude", "claude-sonnet-4-20250514", "https://api.anthropic.com/v1", "ANTHROPIC_API_KEY", "anthropic"),
     "grok": ProviderSpec("grok", "grok-3-mini", "https://api.x.ai/v1", "XAI_API_KEY", "openai"),
-    "ollama": ProviderSpec("ollama", "qwen2.5:3b", "http://127.0.0.1:11434/v1", None, "openai"),
+    "ollama": ProviderSpec("ollama", "qwen2.5:3b-8k", "http://127.0.0.1:11434/v1", None, "openai"),
     "deepseek": ProviderSpec("deepseek", "deepseek-chat", "https://api.deepseek.com/v1", "DEEPSEEK_API_KEY", "openai"),
 }
 
