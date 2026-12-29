@@ -1,4 +1,15 @@
 # agent-bridge
+
+## Local dashboard (preview)
+
+A local, read-only dashboard is available on the `feature/agent-bridge-dashboard` branch:
+
+```bash
+python3 -m server.dashboard
+```
+
+Open <http://127.0.0.1:8765> to inspect registered peers, access-grant counts, and unread message counts. It binds to loopback and does not expose project paths, credentials, pairing tokens, or message bodies. See [dashboard/README.md](dashboard/README.md).
+
 Local plugin: Claude sessions in different project folders share files/messages via explicit grants, or answer questions across machines via an encrypted relay.
 
 ## Quick start
