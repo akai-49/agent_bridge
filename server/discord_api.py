@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import re
 import secrets
 import ssl
 import time
@@ -143,6 +144,9 @@ def _snowflake_ts(msg_id: str) -> int:
     return ((int(msg_id) >> 22) + DISCORD_EPOCH_MS) // 1000
 
 
+_TOKEN_RE = re.compile(r"[!-~]+")
+
+
 class Bot:
     """Discord REST v10 bot client."""
 
@@ -189,6 +193,12 @@ class Bot:
         content_type: str | None = None,
         timeout: float = 10.0,
     ) -> Any:
+        if not _TOKEN_RE.fullmatch(self._token):
+            # http.client would put the whole token into its own error text
+            raise DiscordError(
+                401,
+                "Discord rejected the bot token. Reset it in the Developer Portal and try again.",
+            )
         url = f"{API}{path}"
         headers = {
             "Authorization": f"Bot {self._token}",

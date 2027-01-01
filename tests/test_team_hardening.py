@@ -107,6 +107,65 @@ class TestHardening(unittest.TestCase):
         self.assertEqual(st["channels"], {"team": "100", "tester": "300"})
         self.assertEqual(st["keys"], {"team": ["kt"], "tester": ["ks"]})
 
+    def post(self, mid, ch, key, body, author="10"):
+        return {"id": mid, "author": author, "ts": int(mid), "text": team.pack(key, ch, author, body)}
+
+    def members(self, mid, key, *ids):
+        return self.post(mid, "100", key, {"k": "members", "team": "Acme", "members": {i: STATE["members"][i] for i in ids}})
+
+    def test_role_messages_from_before_the_invite_are_not_delivered(self):
+        self.state.update(listed=False, members={})
+        role = [self.post(i, "200", "kd", {"k": "msg", "to": "developer", "text": "m" + i}, "40") for i in ("50", "70")]
+        self.use(Bot(pages={"100": [self.members("40", "kt", "10", "40"), self.members("60", "kt", "10", "20", "40"),
+                                    self.members("80", "kt", "10", "20", "30", "40")], "200": role}))
+        team.sync(self.state)
+        self.assertEqual([m["text"] for m in self.state["inbox"]], ["m70"])
+
+    def test_role_messages_sent_while_removed_are_not_delivered(self):
+        role = [self.post(i, "200", "kd", {"k": "msg", "to": "developer", "text": "m" + i}, "40") for i in ("50", "70")]
+        self.use(Bot(pages={"100": [self.members("45", "kt", "10", "40"), self.members("60", "kt", "10", "20", "40")], "200": role}))
+        team.sync(self.state)
+        self.assertEqual([m["text"] for m in self.state["inbox"]], ["m70"])
+
+    def test_message_that_arrives_before_its_key_is_opened_later(self):
+        early = self.post("101", "100", "kt2", {"k": "msg", "to": "everyone", "text": "urgent"}, "40")
+        key = {"id": "102", "author": "10", "ts": 102,
+               "text": team.pack_keys("p", "100", "10", "20", {"team": "kt2"})}
+        for batches in ([[early, key]], [[early], [key]]):
+            state = json.loads(json.dumps(STATE))
+            for batch in batches:
+                with patch.object(discord_api, "Bot", return_value=Bot(pages={"100": batch})):
+                    team.sync(state)
+                state = team.load()
+            self.assertEqual([m["text"] for m in state["inbox"]], ["urgent"])
+            self.assertEqual((state["skipped"], state["unopened"]), (0, []))
+
+    def test_late_key_never_brings_back_an_old_member_list(self):
+        key = {"id": "103", "author": "10", "ts": 103,
+               "text": team.pack_keys("p", "100", "10", "20", {"team": "kt2"})}
+        self.use(Bot(pages={"100": [self.members("101", "kt2", "10", "20"), self.members("102", "kt", "10", "20", "30"), key]}))
+        team.sync(self.state)
+        self.assertEqual(set(self.state["members"]), {"10", "20", "30"})
+
+    def test_rejoining_with_another_role_drops_messages_it_can_never_send(self):
+        self.state["outbox"] = [["200", "stuck"], ["100", "fine"]]
+        team.save(self.state)
+        bot = self.use(Bot(refuse={"200": 403}))
+        code = team.make_code({"t": "tok2", "g": "1", "b": "20", "m": "10", "T": "Acme", "n": "Ravi", "r": "Tester",
+                               "c": {"team": "100", "tester": "300"}, "k": {"team": ["kt"], "tester": ["ks"]}, "p": "p2"})
+        reply = team.t_team_join(code, "Acme")
+        self.assertEqual(bot.posted, [("100", "fine")])
+        self.assertEqual(team.load()["outbox"], [])
+        self.assertIn("1 unsent message to your old role was dropped", reply)
+        self.assertNotIn("Could not reach", reply)
+
+    def test_unusable_token_counts_as_rejected_and_is_not_shown(self):
+        for tok in ("tok1\ntok2", "\u201ctok\u201d", "a b", ""):
+            with self.assertRaises(DiscordError) as e:
+                discord_api.Bot(tok).me()
+            self.assertEqual(e.exception.status, 401)
+            self.assertNotIn("tok1", str(e.exception))
+
     def test_open_monitor_means_no_network_at_the_prompt(self):
         team.save(self.state)
         rounds = []

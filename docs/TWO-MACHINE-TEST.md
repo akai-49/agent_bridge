@@ -15,7 +15,7 @@ Roles: **A** = frontend dev (asks). **B** = backend dev (answers). Both talk thr
 
 B's login matters most: B's responder runs `claude -p` as B, using B's account and quota. Because the responder ignores `settings.json` (`--setting-sources ""`), B's login must be available outside `settings.json` (e.g., keychain / `/login`).
 
-On Windows, see the [Windows (experimental)](../README.md#windows-experimental) section in the README.
+On Windows, see the [Windows support](../README.md#windows-support) section in the README.
 
 ## 1. Install the plugin (A and B, each on their own machine)
 Standard plugin install, no clone. The repo is public, so no GitHub login is needed.

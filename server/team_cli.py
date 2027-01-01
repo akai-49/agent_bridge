@@ -461,7 +461,8 @@ def _cmd_remove(ask: Callable[[str], str], out: Callable[[str], None]) -> int:
                 mgr_bot.disallow(role_ch, target_id)
         except discord_api.DiscordError as e:
             raise BridgeError(
-                f"Could not remove {target_name}'s access in Discord ({e}). Nothing was changed for the team."
+                f"Could not close all of {target_name}'s access in Discord ({e}) "
+                f"{target_name} is still in the team, but some access may already be closed. Run remove again to finish."
             ) from None
 
         kick_failed = False

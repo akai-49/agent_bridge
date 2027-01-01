@@ -28,7 +28,7 @@ Each person on the team needs:
    claude plugin install agent-bridge@agent-bridge
    ```
 2. **Python 3** (`python3 --version` must work in Terminal; Python 3.9 or newer).
-   On Windows, see the [Windows (experimental)](../README.md#windows-experimental) section in `README.md` first.
+   On Windows, see the [Windows support](../README.md#windows-support) section in `README.md` first.
 3. **A free Discord account** (for the manager, to create the server and bots; teammates do not even need their own Discord account).
 
 ## 3. Make the Discord server

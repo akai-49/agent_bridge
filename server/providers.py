@@ -6,15 +6,21 @@ repository confinement have equivalent security guarantees.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
-from server.http_client import _OPENER
+from server.http_client import _NoRedirectHandler
+
+# Redirects are refused, so a key never reaches another host.
+_REMOTE = urllib.request.build_opener(_NoRedirectHandler())
+_LOCAL = urllib.request.build_opener(_NoRedirectHandler(), urllib.request.ProxyHandler({}))
 
 
 class ProviderError(RuntimeError):
@@ -61,10 +67,16 @@ def _validate_messages(messages: Sequence[Mapping[str, str]]) -> list[dict[str, 
 
 
 def _safe_url(base_url: str, provider: str) -> str:
-    parsed = urllib.parse.urlsplit(base_url)
+    try:
+        parsed = urllib.parse.urlsplit(base_url)
+        parsed.port  # raises ValueError when it is not a number
+    except ValueError:
+        raise ProviderError("invalid provider endpoint") from None
+    if not re.fullmatch(r"[!-~]+", base_url) or "@" in parsed.netloc or "?" in base_url:
+        raise ProviderError("invalid provider endpoint")
     if parsed.scheme != "https" and not (provider == "ollama" and parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost", "::1")):
         raise ProviderError("provider endpoint must use HTTPS (Ollama may use loopback HTTP)")
-    if not parsed.netloc or parsed.username or parsed.password or parsed.fragment:
+    if not parsed.hostname or parsed.fragment:
         raise ProviderError("invalid provider endpoint")
     return base_url.rstrip("/")
 
@@ -78,7 +90,8 @@ def _request_parts(provider: str, messages: list[dict[str, str]], model: str, ap
         body: dict[str, Any] = {"contents": contents, "generationConfig": {"temperature": 0.2}}
         if system:
             body["systemInstruction"] = {"parts": [{"text": system}]}
-        url = f"{base_url}/models/{urllib.parse.quote(model, safe='')}:generateContent?key={urllib.parse.quote(api_key or '', safe='')}"
+        url = f"{base_url}/models/{urllib.parse.quote(model, safe='')}:generateContent"
+        headers["x-goog-api-key"] = api_key or ""
         return url, headers, body
     if spec.kind == "anthropic":
         system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
@@ -87,7 +100,8 @@ def _request_parts(provider: str, messages: list[dict[str, str]], model: str, ap
             body["system"] = system
         headers.update({"x-api-key": api_key or "", "anthropic-version": "2023-06-01"})
         return f"{base_url}/messages", headers, body
-    headers["Authorization"] = f"Bearer {api_key}" if api_key else ""
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
     return f"{base_url}/chat/completions", headers, {"model": model, "messages": messages, "temperature": 0.2}
 
 
@@ -126,13 +140,15 @@ def complete(
     """
     if provider not in PROVIDERS:
         raise ProviderError(f"unsupported provider: {provider}")
-    if not isinstance(timeout, (int, float)) or timeout <= 0 or timeout > 180:
+    if not isinstance(timeout, (int, float)) or not 0 < timeout <= 180:
         raise ProviderError("timeout must be between 0 and 180 seconds")
     env = os.environ if environ is None else environ
     spec = PROVIDERS[provider]
     secret = api_key if api_key is not None else (env.get(spec.api_key_env) if spec.api_key_env else None)
     if spec.api_key_env and not secret:
         raise ProviderError(f"missing credential; set {spec.api_key_env}")
+    if secret and not re.fullmatch(r"[!-~]+", secret):
+        raise ProviderError("the API key contains spaces, line breaks or other characters that do not belong in a key")
     endpoint = _safe_url(base_url or spec.default_base_url, provider)
     model_name = model or spec.default_model
     if not isinstance(model_name, str) or not model_name.strip():
@@ -140,7 +156,7 @@ def complete(
     clean_messages = _validate_messages(messages)
     url, headers, body = _request_parts(provider, clean_messages, model_name, secret, endpoint)
     request = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
-    send = opener or _OPENER.open  # refuses redirects, so a key never reaches another host
+    send = opener or (_LOCAL if endpoint.startswith("http://") else _REMOTE).open
     try:
         with send(request, timeout=timeout) as response:
             raw = response.read(4 * 1024 * 1024 + 1)
@@ -151,8 +167,9 @@ def complete(
         raise
     except urllib.error.HTTPError as exc:
         # Do not include provider response bodies: they may echo request data.
+        exc.close()
         raise ProviderError(f"{provider} request failed with HTTP {exc.code}") from None
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    except (http.client.HTTPException, OSError) as exc:
         raise ProviderError(f"{provider} connection failed ({type(exc).__name__})") from None
     except (UnicodeDecodeError, json.JSONDecodeError):
         raise ProviderError(f"{provider} returned invalid JSON") from None

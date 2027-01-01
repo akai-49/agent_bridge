@@ -14,8 +14,6 @@
       <div class="nav-label">WORKSPACE</div>
       <a class="nav active" href="#overview">▦ <span>Overview</span></a>
       <a class="nav" href="#peers">◎ <span>Connected peers</span></a>
-      <a class="nav" href="#access">⌁ <span>Access grants</span></a>
-      <a class="nav" href="#messages">✉ <span>Messages</span></a>
       <div class="sidebar-note"><span class="status-dot"></span> Local bridge status</div>
       <div class="sidebar-foot">LOCAL · READ ONLY</div>
     </aside>
@@ -24,7 +22,7 @@
         <div><span class="eyebrow">AGENT BRIDGE / CONTROL CENTER</span><h1>Overview</h1><p>Local peer activity and sharing status</p></div>
         <div class="top-actions"><span id="updated" class="muted">Checking status…</span><button id="refresh" class="refresh">↻ Refresh</button></div>
       </header>
-      <section class="metrics" aria-label="Bridge metrics">
+      <section class="metrics" id="overview" aria-label="Bridge metrics">
         <article class="metric"><span class="metric-label">Registered peers</span><strong id="peer-count">—</strong><small>Project folders seen by the bridge</small></article>
         <article class="metric"><span class="metric-label">Access grants</span><strong id="grant-count">—</strong><small>Explicit peer permissions</small></article>
         <article class="metric"><span class="metric-label">Unread messages</span><strong id="message-count">—</strong><small>Waiting in local inboxes</small></article>

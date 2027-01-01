@@ -23,6 +23,7 @@ import server.store as store
 import server.wire as wire
 
 _CODE_ERROR = "The invite code is incomplete or not a team invite code."
+_MAX_UNOPENED = 50
 _MAX_MSG_CHARS = 20000
 _MAX_INBOX_CHARS = 40000
 _MAX_SEEN = 200
@@ -256,7 +257,7 @@ def _bump_skipped(state: dict) -> None:
     state["skipped"] = state.get("skipped", 0) + 1
 
 
-def _apply_members(state: dict, body: dict, my_id: str, mgr_id: str) -> bool:
+def _apply_members(state: dict, body: dict, my_id: str, mgr_id: str, msg_id: str) -> bool:
     raw_team = body.get("team")
     raw_members = body.get("members")
     if not isinstance(raw_team, str) or not isinstance(raw_members, dict):
@@ -274,7 +275,10 @@ def _apply_members(state: dict, body: dict, my_id: str, mgr_id: str) -> bool:
     except store.BridgeError:
         return False
     state["members"] = new_members
+    was_listed = state.get("listed", False)
     state["listed"] = (my_id == mgr_id) or (my_id in new_members)
+    if state["listed"] and not was_listed:
+        state["listed_since"] = str(msg_id)
     return True
 
 
@@ -335,6 +339,8 @@ def _apply_msg(
 
     if not for_me or not state.get("listed", False):
         return True
+    if int(msg["id"]) < int(state.get("listed_since", "0")):
+        return True  # sent before this person was in the team
 
     digest = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()[:16]
     seen = state.setdefault("seen", [])
@@ -397,12 +403,16 @@ def _process_messages(
             body = unpack(state["keys"].get(channel_slug, []), channel_id, author, text)
             if body is None:
                 _bump_skipped(state)
+                # Its key may still be on the way: keep the sealed text and try again later.
+                unopened = state.setdefault("unopened", [])
+                unopened.append([channel_slug, channel_id, msg])
+                del unopened[:-_MAX_UNOPENED]
                 continue
             kind = body.get("k")
             if kind == "members":
                 if author == mgr_id:
                     old_members = state.get("members", {})
-                    if _apply_members(state, body, my_id, mgr_id):
+                    if _apply_members(state, body, my_id, mgr_id, msg["id"]):
                         new_members = state["members"]
                         for bid, info in old_members.items():
                             if bid not in new_members:
@@ -421,6 +431,20 @@ def _process_messages(
                     _bump_skipped(state)
             else:
                 _bump_skipped(state)
+
+
+def _retry_unopened(state: dict) -> None:
+    """Deliver kept messages whose key has arrived since."""
+    waiting, state["unopened"] = state.get("unopened", []), []
+    for entry in waiting:
+        ch_slug, ch_id, msg = entry
+        body = unpack(state["keys"].get(ch_slug, []), ch_id, msg["author"], msg["text"])
+        if body is None:
+            state["unopened"].append(entry)
+            continue
+        state["skipped"] = max(0, state.get("skipped", 0) - 1)
+        if body.get("k") == "msg":  # an old member list must not replace a newer one
+            _process_messages(state, ch_id, ch_slug, [msg])
 
 
 def flush_outbox(state: dict, bot: Any) -> dict[str, discord_api.DiscordError]:
@@ -503,7 +527,8 @@ def sync(state: dict, timeout: float = 20.0, deadline: float | None = None) -> N
         _process_messages(state, role_ch, my_role_slug, role_msgs)
         if role_msgs:
             cursors[role_ch] = role_msgs[-1]["id"]
-        state["inbox"].sort(key=lambda m: int(m["id"]))  # time order across both channels
+    _retry_unopened(state)
+    state["inbox"].sort(key=lambda m: int(m["id"]))  # time order across both channels
 
     state["synced_at"] = int(time.time())
     save(state)
@@ -611,6 +636,7 @@ def t_team_join(code: str, confirm_team: str | None = None) -> str:
     with team_lock():
         existing = load() if team_path().exists() else None
         _check_join_conflict(existing, parsed)
+        dropped = ""
         if existing is None:
             state: dict[str, Any] = {
                 "v": 1,
@@ -639,6 +665,11 @@ def t_team_join(code: str, confirm_team: str | None = None) -> str:
             state["me"] = {"id": parsed["b"], "name": parsed["n"], "role": parsed["r"]}
             state["personal"] = parsed["p"]
             state["channels"] = dict(parsed["c"])  # the role may have changed
+            outbox = state.get("outbox", [])
+            state["outbox"] = [m for m in outbox if m[0] in state["channels"].values()]
+            lost = len(outbox) - len(state["outbox"])
+            if lost:
+                dropped = f" {lost} unsent message{'s' if lost > 1 else ''} to your old role {'were' if lost > 1 else 'was'} dropped."
             old_keys = state.get("keys", {})
             state["keys"] = {
                 ch_name: _merge_key_lists(old_keys.get(ch_name, []), code_keys)
@@ -650,9 +681,9 @@ def t_team_join(code: str, confirm_team: str | None = None) -> str:
         except discord_api.DiscordError:
             return (
                 f"Joined team {state['team']} as {state['me']['name']} ({state['me']['role']}). "
-                "Could not reach Discord right now; messages will arrive when the connection is back."
+                "Could not reach Discord right now; messages will arrive when the connection is back." + dropped
             )
-    return f"Joined team {state['team']} as {state['me']['name']} ({state['me']['role']})."
+    return f"Joined team {state['team']} as {state['me']['name']} ({state['me']['role']})." + dropped
 
 
 def _resolve_target(state: dict, to: str) -> tuple[str, str, str, str, str | None]:

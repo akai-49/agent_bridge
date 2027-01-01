@@ -774,7 +774,8 @@ class TestTeamCliUnit(_TeamCliTestsMixin, unittest.TestCase):
             self.fake.fail_next("DELETE", f"/channels/{st['channels']['team']}/permissions/{ravi_id}", 500, count=1)
             rc_dis, lines_dis = _run_cli(["remove"], answers=["Ravi", "Ravi"])
             self.assertEqual(rc_dis, 1)
-            self.assertIn("Nothing was changed", "\n".join(lines_dis))
+            self.assertIn("still in the team", "\n".join(lines_dis))
+            self.assertIn("Run remove again", "\n".join(lines_dis))
             self.assertEqual(team.load(), before)
 
             # Kick gives 403 -> go on, say Server Settings > Members
