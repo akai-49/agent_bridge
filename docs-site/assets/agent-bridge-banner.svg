@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 440" role="img" aria-labelledby="title desc">
+<title id="title">Agent Bridge</title><desc id="desc">Agent Bridge title on a dark navy futuristic network background.</desc>
+<defs>
+ <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#061426"/><stop offset=".55" stop-color="#031d35"/><stop offset="1" stop-color="#07101f"/></linearGradient>
+ <linearGradient id="blue" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#fff"/><stop offset="1" stop-color="#91ddff"/></linearGradient>
+ <radialGradient id="glow"><stop stop-color="#24cfff" stop-opacity=".35"/><stop offset="1" stop-color="#24cfff" stop-opacity="0"/></radialGradient>
+ <filter id="blur"><feGaussianBlur stdDeviation="14"/></filter>
+</defs>
+<rect width="1600" height="440" fill="url(#bg)"/>
+<ellipse cx="800" cy="220" rx="560" ry="260" fill="url(#glow)" filter="url(#blur)"/>
+<g fill="none" stroke="#18bdf2" stroke-opacity=".45" stroke-width="2">
+ <path d="M-30 95 80 40 175 110 270 20 370 75 480 -10 M-20 360 100 270 190 350 285 260 390 325 500 245"/>
+ <path d="M1600 70 1490 25 1390 105 1290 20 1190 85 1100 0 M1620 365 1500 275 1400 355 1300 265 1200 330 1100 250"/>
+ <path d="M0 220 150 220 250 140 360 205 480 130 M1600 215 1450 215 1350 135 1240 200 1120 125"/>
+ <path d="M80 40 100 270 M175 110 190 350 M270 20 285 260 M1490 25 1500 275 M1390 105 1400 355 M1290 20 1300 265"/>
+</g>
+<g fill="#55dcff">
+ <circle cx="80" cy="40" r="6"/><circle cx="175" cy="110" r="5"/><circle cx="270" cy="20" r="6"/><circle cx="100" cy="270" r="5"/><circle cx="285" cy="260" r="5"/>
+ <circle cx="1490" cy="25" r="6"/><circle cx="1390" cy="105" r="5"/><circle cx="1290" cy="20" r="6"/><circle cx="1500" cy="275" r="5"/><circle cx="1300" cy="265" r="5"/>
+</g>
+<g fill="none" stroke="#55dfff" stroke-width="2" stroke-opacity=".75">
+ <path d="M80 40 145 12 185 55 175 110 125 135 80 40Z M80 40 185 55 125 135 145 12Z"/>
+ <path d="M1490 25 1555 55 1540 115 1480 145 1435 90 1490 25Z M1490 25 1540 115 1435 90 1555 55Z"/>
+</g>
+<path d="M0 0 Q360 95 520 0 M1080 440 Q1310 330 1600 440" fill="none" stroke="#20bfff" stroke-opacity=".28" stroke-width="3"/>
+<text x="800" y="248" text-anchor="middle" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="116" font-weight="750" letter-spacing="3" fill="url(#blue)">AGENT BRIDGE</text>
+</svg>

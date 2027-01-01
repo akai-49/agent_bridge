@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1020">
+  <title>Agent Bridge · Dashboard</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="/"><span class="brand-mark">AB</span><span>AGENT <b>BRIDGE</b></span></a>
+      <div class="nav-label">WORKSPACE</div>
+      <a class="nav active" href="#overview">▦ <span>Overview</span></a>
+      <a class="nav" href="#peers">◎ <span>Connected peers</span></a>
+      <a class="nav" href="#access">⌁ <span>Access grants</span></a>
+      <a class="nav" href="#messages">✉ <span>Messages</span></a>
+      <div class="sidebar-note"><span class="status-dot"></span> Local bridge status</div>
+      <div class="sidebar-foot">LOCAL · READ ONLY</div>
+    </aside>
+    <main class="main">
+      <header class="topbar">
+        <div><span class="eyebrow">AGENT BRIDGE / CONTROL CENTER</span><h1>Overview</h1><p>Local peer activity and sharing status</p></div>
+        <div class="top-actions"><span id="updated" class="muted">Checking status…</span><button id="refresh" class="refresh">↻ Refresh</button></div>
+      </header>
+      <section class="metrics" aria-label="Bridge metrics">
+        <article class="metric"><span class="metric-label">Registered peers</span><strong id="peer-count">—</strong><small>Project folders seen by the bridge</small></article>
+        <article class="metric"><span class="metric-label">Access grants</span><strong id="grant-count">—</strong><small>Explicit peer permissions</small></article>
+        <article class="metric"><span class="metric-label">Unread messages</span><strong id="message-count">—</strong><small>Waiting in local inboxes</small></article>
+      </section>
+      <section class="panel" id="peers">
+        <div class="panel-head"><div><span class="eyebrow">NETWORK</span><h2>Connected peers</h2></div><span class="pill"><i></i> Local state</span></div>
+        <div class="table-wrap"><table><thead><tr><th>PEER</th><th>LAST SEEN</th><th>INCOMING GRANTS</th><th>OUTGOING GRANTS</th></tr></thead><tbody id="peer-rows"><tr><td colspan="4" class="empty">Loading peer information…</td></tr></tbody></table></div>
+      </section>
+      <section class="notice"><span class="notice-icon">i</span><div><b>Read-only dashboard</b><p>This first version displays local bridge state only. It does not create pairings, change grants, read project files, or expose relay credentials. Use your bridge tools to make access changes.</p></div></section>
+      <footer>AGENT BRIDGE <span>·</span> Local dashboard <span>·</span> Bound to 127.0.0.1</footer>
+    </main>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>
