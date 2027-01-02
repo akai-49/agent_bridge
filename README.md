@@ -18,7 +18,7 @@ Agent Bridge is a Claude Code plugin with three related capabilities:
 
 - **Local folder sharing:** Claude sessions in separate project folders on the same computer can discover one another, exchange messages, and access files under explicit grants.
 - **Cross-machine Q&A:** Two Claude Code installations can pair through an HTTPS relay. Either side can ask questions about the other side's repository; the remote side answers with a detached Claude Code process restricted to read-only repository tools.
-- **Teams over Discord:** Teammates send each other encrypted messages from Claude Code, to a person, a role or everyone, through a free Discord server.
+- **Teams over Discord (preview, optional):** Teammates send each other encrypted messages from Claude Code, to a person, a role or everyone, through a free Discord server.
 
 Agent Bridge is not a standalone chatbot, a general-purpose remote desktop, or an Ollama integration. Its AI workflows use **Claude Code**. Python runs the plugin's local MCP server and responder; the relay itself uses Python's standard library.
 
@@ -315,6 +315,8 @@ This calls `bridge_net_revoke`, revokes the session at the relay, stops the loca
 - Updating from 0.3.x does not require a new pairing. Pairings created by 0.2.0 must be recreated.
 
 ## Teams over Discord
+
+> **Preview:** team mode passes its automated tests, but nobody has used it on a real Discord server yet. It is optional: everything else in the plugin works without Discord.
 
 Send encrypted team messages to a person, a role or everyone from Claude Code. It uses a free Discord server with one bot per person, so there is no relay or server of your own to run. Messages that arrive while your laptop is off are shown the next time you open Claude Code.
 

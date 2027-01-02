@@ -1,5 +1,7 @@
 # Team setup guide (for managers)
 
+> **Preview:** team mode passes its automated tests, but nobody has used it on a real Discord server yet. It is optional: everything else in the plugin works without Discord.
+
 Use this guide to set up encrypted team messaging in Claude Code over a free Discord server.
 There is no server to run and no cost.
 
