@@ -26,7 +26,7 @@ Each person on the team needs:
 1. **Claude Code** installed and signed in, with the **agent-bridge** plugin installed.
    Run these two commands in a terminal, then restart Claude Code:
    ```bash
-   claude plugin marketplace add akai-49/agent_bridge
+   claude plugin marketplace add AgencyBee/agent_bridge
    claude plugin install agent-bridge@agent-bridge
    ```
 2. **Python 3** (`python3 --version` must work in Terminal; Python 3.9 or newer).

@@ -3,7 +3,7 @@
 Roles: **A** = frontend dev (asks). **B** = backend dev (answers). Both talk through a **relay**.
 
 ## Quick start
-1. Install: `claude plugin marketplace add akai-49/agent_bridge` then `claude plugin install agent-bridge@agent-bridge` (then restart Claude).
+1. Install: `claude plugin marketplace add AgencyBee/agent_bridge` then `claude plugin install agent-bridge@agent-bridge` (then restart Claude).
 2. On A: `"create a bridge invite"` (uses `BRIDGE_RELAY_URL` or the built-in default relay).
 3. On B: `"join with this token: brg1...."` (confirm the relay URL, then ask questions from A).
 
@@ -22,10 +22,10 @@ Standard plugin install, no clone. The repo is public, so no GitHub login is nee
 
 In a terminal:
 ```bash
-claude plugin marketplace add akai-49/agent_bridge
+claude plugin marketplace add AgencyBee/agent_bridge
 claude plugin install agent-bridge@agent-bridge
 ```
-Or inside a running Claude session: `/plugin marketplace add akai-49/agent_bridge`, then `/plugin install agent-bridge@agent-bridge`.
+Or inside a running Claude session: `/plugin marketplace add AgencyBee/agent_bridge`, then `/plugin install agent-bridge@agent-bridge`.
 
 Then start Claude from your **project folder** as normal (restart it if it was already open):
 ```bash

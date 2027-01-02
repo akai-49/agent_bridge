@@ -22,7 +22,7 @@ API = "https://discord.com/api/v10"
 MEMBER_PERMS = 101376
 MANAGER_PERMS = 268536850
 
-USER_AGENT = "DiscordBot (https://github.com/akai-49/agent_bridge, 0.4.0)"
+USER_AGENT = "DiscordBot (https://github.com/AgencyBee/agent_bridge, 0.4.0)"
 DISCORD_EPOCH_MS = 1420070400000
 MAX_CONTENT_CHARS = 2000
 MAX_FILE_BYTES = 256 * 1024

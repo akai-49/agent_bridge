@@ -616,7 +616,7 @@ class TestTeamToolsUnit(unittest.TestCase):
         self.assertEqual(server_ver, plugin_ver)
         self.assertEqual(
             discord_api.USER_AGENT,
-            f"DiscordBot (https://github.com/akai-49/agent_bridge, {plugin_ver})",
+            f"DiscordBot (https://github.com/AgencyBee/agent_bridge, {plugin_ver})",
         )
 
     def test_inbox_indents_forged_headers_and_pages_indented_length(self) -> None:

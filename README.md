@@ -5,11 +5,11 @@
 </p>
 
 <p align="center">
-  <a href="https://akai-49.github.io/agent_bridge/"><strong>📚 Open the full documentation website</strong></a>
+  <a href="https://agencybee.github.io/agent_bridge/"><strong>📚 Open the full documentation website</strong></a>
   ·
-  <a href="https://akai-49.github.io/agent_bridge/guide.html">Setup guide</a>
+  <a href="https://agencybee.github.io/agent_bridge/guide.html">Setup guide</a>
   ·
-  <a href="https://akai-49.github.io/agent_bridge/security.html">Security</a>
+  <a href="https://agencybee.github.io/agent_bridge/security.html">Security</a>
 </p>
 
 **Share project context between Claude Code sessions—locally across project folders or remotely across computers.**
@@ -26,7 +26,7 @@ Agent Bridge is not a standalone chatbot, a general-purpose remote desktop, or a
 
 ## Documentation website
 
-A step-by-step documentation portal is available at **[akai-49.github.io/agent_bridge](https://akai-49.github.io/agent_bridge/)**. It includes installation, local sharing, two-machine pairing, Windows setup, relay deployment, security, configuration, operational limits and troubleshooting.
+A step-by-step documentation portal is available at **[agencybee.github.io/agent_bridge](https://agencybee.github.io/agent_bridge/)**. It includes installation, local sharing, two-machine pairing, Windows setup, relay deployment, security, configuration, operational limits and troubleshooting.
 
 ## Contents
 
@@ -123,7 +123,7 @@ The normal installation uses Claude Code's plugin marketplace. You do not need t
 2. Add the marketplace:
 
    ```bash
-   claude plugin marketplace add akai-49/agent_bridge
+   claude plugin marketplace add AgencyBee/agent_bridge
    ```
 
 3. Install the plugin:
@@ -367,7 +367,7 @@ Run Claude Code and complete login before testing responder functionality.
 Use the same marketplace commands shown above:
 
 ```powershell
-claude plugin marketplace add akai-49/agent_bridge
+claude plugin marketplace add AgencyBee/agent_bridge
 claude plugin install agent-bridge@agent-bridge
 ```
 
@@ -610,7 +610,7 @@ Deleting the state directory removes local pairing state and logs; it does not u
 Clone the repository if you want to inspect or contribute to the implementation:
 
 ```bash
-git clone https://github.com/akai-49/agent_bridge.git
+git clone https://github.com/AgencyBee/agent_bridge.git
 cd agent_bridge
 ```
 
